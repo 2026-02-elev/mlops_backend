@@ -1,0 +1,25 @@
+# 깃허브에 올리면 push와 PR마다 테스트를 자동으로 돌린다.
+# 나중에 server 레포 안의 mlops/ 폴더로 옮기면 working-directory를 mlops로 바꾼다.
+name: mlops-test
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: .
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: 의존성 설치
+        run: pip install -r requirements.txt -r requirements-dev.txt
+      - name: 테스트
+        run: python -m pytest -q -p no:cacheprovider tests
+      - name: 운영 이미지가 빌드되는지 확인
+        run: docker build -t cellguard-mlops .

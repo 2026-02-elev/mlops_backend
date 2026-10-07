@@ -1,0 +1,13 @@
+# 개발용 설정. `docker compose up`을 하면 docker-compose.yml 위에 자동으로 합쳐진다.
+# 운영처럼 띄우려면 이 파일을 빼고 실행한다:  docker compose -f docker-compose.yml up
+services:
+  mlops:
+    build:
+      args:
+        DEV: "true"   # 테스트 도구(pytest) 포함
+    volumes:
+      - ./app:/srv/app         # 내 폴더의 코드를 컨테이너에 그대로 연결. 고치면 바로 반영된다
+      - ./tests:/srv/tests
+      - ./scripts:/srv/scripts # 시연·문서 생성 스크립트
+      - ./docs:/srv/docs       # 스크립트가 만든 문서가 내 폴더에 남도록
+    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--reload"]

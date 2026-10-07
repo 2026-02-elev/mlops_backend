@@ -1,0 +1,25 @@
+services:
+  mlops:
+    build:
+      context: .
+    container_name: cellguard-mlops
+    ports:
+      - "8000:8000"   # 지금은 직접 테스트하려고 열어둔다. API Gateway가 붙으면 닫는다
+    environment:
+      DATA_SOURCE: demo                # 시계열 DB가 연결되면 바꾼다
+      GATEWAY_URL: ""                  # API Gateway 주소 [미정]
+      RETRAIN_INTERVAL_MIN: "0"        # 자동 재학습 확인 주기(분). 0이면 끔
+      FEEDBACK_RETRAIN_THRESHOLD: "20" # 라벨 정정이 이만큼 쌓이면 재학습
+    volumes:
+      - mlops_models:/srv/models   # 모델 저장소. 컨테이너를 지워도 남는다
+      - mlops_data:/srv/data       # 작업 기록, 피드백, 엣지 버전 보고 (DB가 정해지기 전 임시)
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+    restart: unless-stopped
+
+volumes:
+  mlops_models:
+  mlops_data:

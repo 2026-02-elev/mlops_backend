@@ -1,0 +1,1457 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "CellGuard MLOps",
+    "description": "학습, 모델 저장소, 배포 게이트, OTA 패키지, 서버 AI, 모니터링. 운영에서는 API Gateway를 통해서만 호출된다.",
+    "version": "0.5.0"
+  },
+  "paths": {
+    "/health": {
+      "get": {
+        "tags": [
+          "상태"
+        ],
+        "summary": "Health",
+        "description": "API Gateway와 Docker가 이 컨테이너가 살아 있는지 확인하는 경로.",
+        "operationId": "health_health_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/models": {
+      "get": {
+        "tags": [
+          "모델 저장소"
+        ],
+        "summary": "List Models",
+        "description": "저장된 모델 버전 목록. name을 주면 그 모델만.",
+        "operationId": "list_models_models_get",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Name"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ModelList"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/models/{name}/production": {
+      "get": {
+        "tags": [
+          "모델 저장소"
+        ],
+        "summary": "Get Production",
+        "description": "지금 운영 중인 버전. 엣지 OTA 에이전트가 새 버전이 있는지 확인할 때 쓴다.",
+        "operationId": "get_production_models__name__production_get",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Name"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Manifest"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/models/{name}/{version}": {
+      "get": {
+        "tags": [
+          "모델 저장소"
+        ],
+        "summary": "Get Model",
+        "description": "한 버전의 manifest (단계, 체크섬, 성능, 입력 사양, 학습 데이터 범위, 게이트 판정).",
+        "operationId": "get_model_models__name___version__get",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Name"
+            }
+          },
+          {
+            "name": "version",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Version"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Manifest"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/models/{name}/{version}/evaluate": {
+      "post": {
+        "tags": [
+          "모델 저장소"
+        ],
+        "summary": "Evaluate",
+        "description": "게이트 판정만 해본다. 승격은 하지 않는다.",
+        "operationId": "evaluate_models__name___version__evaluate_post",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Name"
+            }
+          },
+          {
+            "name": "version",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Version"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GateDecision"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/models/{name}/{version}/promote": {
+      "post": {
+        "tags": [
+          "모델 저장소"
+        ],
+        "summary": "Promote",
+        "description": "게이트를 통과하면 운영(production)으로 올린다. OTA로 엣지에 내려갈 대상이 된다.",
+        "operationId": "promote_models__name___version__promote_post",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Name"
+            }
+          },
+          {
+            "name": "version",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Version"
+            }
+          },
+          {
+            "name": "force",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "Force"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Manifest"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "게이트 탈락. force=true로 강제 승격할 수 있다"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/models/{name}/{version}/package": {
+      "get": {
+        "tags": [
+          "모델 저장소"
+        ],
+        "summary": "Package",
+        "description": "OTA 패키지(zip). 응답 헤더 X-Package-SHA256으로 받은 파일이 깨지지 않았는지 확인한다.",
+        "operationId": "package_models__name___version__package_get",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Name"
+            }
+          },
+          {
+            "name": "version",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Version"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OTA 패키지",
+            "content": {
+              "application/zip": {}
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/train/{model}": {
+      "post": {
+        "tags": [
+          "학습"
+        ],
+        "summary": "Start Training",
+        "description": "학습을 시작하고 작업 ID를 바로 돌려준다. 진행 상황은 GET /train/jobs/{job_id}로 확인한다.",
+        "operationId": "start_training_train__model__post",
+        "parameters": [
+          {
+            "name": "model",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "enum": [
+                "residual",
+                "classifier",
+                "degradation",
+                "rul",
+                "anomaly"
+              ],
+              "type": "string",
+              "title": "Model"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/TrainRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Req"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TrainJob"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "아직 학습 파이프라인이 없는 모델"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/train/jobs": {
+      "get": {
+        "tags": [
+          "학습"
+        ],
+        "summary": "List Jobs",
+        "description": "최근 학습 작업 목록 (최신순).",
+        "operationId": "list_jobs_train_jobs_get",
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "default": 20,
+              "title": "Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/TrainJob"
+                  },
+                  "title": "Response List Jobs Train Jobs Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/train/jobs/{job_id}": {
+      "get": {
+        "tags": [
+          "학습"
+        ],
+        "summary": "Job Status",
+        "description": "학습 작업 하나의 상태. 끝나면 등록된 버전과 게이트 판정이 들어 있다.",
+        "operationId": "job_status_train_jobs__job_id__get",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TrainJob"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/predict/degradation": {
+      "post": {
+        "tags": [
+          "서버 AI"
+        ],
+        "summary": "Degradation",
+        "description": "④ 열화 추세: 구간별 정전용량·내부저항 추정값과 첫 구간 대비 변화율(%).",
+        "operationId": "degradation_predict_degradation_post",
+        "parameters": [
+          {
+            "name": "window_s",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "number",
+              "default": 120.0,
+              "title": "Window S"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CellQuery"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/predict/rul": {
+      "post": {
+        "tags": [
+          "서버 AI"
+        ],
+        "summary": "Rul",
+        "description": "⑤ 잔여 수명: 한 셀의 열화 이력으로 남은 사이클 수와 95% 신뢰구간을 낸다.",
+        "operationId": "rul_predict_rul_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RulRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "409": {
+            "description": "운영 중인 ⑤ 모델이 없음"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/predict/anomaly": {
+      "post": {
+        "tags": [
+          "서버 AI"
+        ],
+        "summary": "Anomaly",
+        "description": "⑥ 오토인코더: 재구성 오차와 검토용 의심 구간 목록.",
+        "operationId": "anomaly_predict_anomaly_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CellQuery"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "501": {
+            "description": "미구현"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/feedback": {
+      "post": {
+        "tags": [
+          "피드백"
+        ],
+        "summary": "Submit Feedback",
+        "description": "판정이 틀렸을 때 사람이 확인한 실제 상태를 받는다.",
+        "operationId": "submit_feedback_feedback_post",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FeedbackIn"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "get": {
+        "tags": [
+          "피드백"
+        ],
+        "summary": "List Feedback",
+        "description": "쌓인 라벨 정정 목록.",
+        "operationId": "list_feedback_feedback_get",
+        "parameters": [
+          {
+            "name": "pack_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Pack Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/edge/versions": {
+      "get": {
+        "tags": [
+          "엣지 버전"
+        ],
+        "summary": "List Versions",
+        "description": "팩·모델별로 지금 적용돼 있는 버전과 전체 보고 이력.",
+        "operationId": "list_versions_edge_versions_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "엣지 버전"
+        ],
+        "summary": "Report Version",
+        "description": "엣지 OTA 에이전트가 적용 결과(적용 / 실패 / 되돌림)를 보고한다.",
+        "operationId": "report_version_edge_versions_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EdgeVersionReport"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/monitoring/residual": {
+      "get": {
+        "tags": [
+          "운영"
+        ],
+        "summary": "Residual Health",
+        "description": "운영 중인 ② 모델의 최근 잔차 비율(드리프트)과 이상 판정률(오경보).",
+        "operationId": "residual_health_monitoring_residual_get",
+        "parameters": [
+          {
+            "name": "pack_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "pack-01",
+              "title": "Pack Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/scheduler": {
+      "get": {
+        "tags": [
+          "운영"
+        ],
+        "summary": "Scheduler Status",
+        "description": "자동 재학습 설정과 마지막 실행 결과.",
+        "operationId": "scheduler_status_scheduler_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/scheduler/tick": {
+      "post": {
+        "tags": [
+          "운영"
+        ],
+        "summary": "Scheduler Tick",
+        "description": "재학습이 필요한지 지금 한 번 확인하고, 필요하면 학습 → 게이트 → 승격까지 실행한다.",
+        "operationId": "scheduler_tick_scheduler_tick_post",
+        "parameters": [
+          {
+            "name": "pack_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "pack-01",
+              "title": "Pack Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "CellQuery": {
+        "properties": {
+          "pack_id": {
+            "type": "string",
+            "title": "Pack Id",
+            "default": "pack-01"
+          },
+          "cell": {
+            "type": "integer",
+            "maximum": 3.0,
+            "minimum": 0.0,
+            "title": "Cell",
+            "default": 0
+          },
+          "start": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Start"
+          },
+          "end": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "End"
+          }
+        },
+        "type": "object",
+        "title": "CellQuery"
+      },
+      "EdgeVersionReport": {
+        "properties": {
+          "pack_id": {
+            "type": "string",
+            "title": "Pack Id"
+          },
+          "model": {
+            "type": "string",
+            "title": "Model"
+          },
+          "version": {
+            "type": "string",
+            "title": "Version"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "applied",
+              "rolled_back",
+              "failed"
+            ],
+            "title": "Status",
+            "description": "applied: 적용 성공 / failed: 검증 실패로 적용 안 함 / rolled_back: 되돌림 (version은 되돌린 뒤의 버전)"
+          },
+          "ts": {
+            "type": "number",
+            "title": "Ts"
+          },
+          "detail": {
+            "type": "string",
+            "title": "Detail",
+            "description": "실패·롤백 이유 (체크섬 불일치, 테스트 벡터 불일치 등)",
+            "default": ""
+          }
+        },
+        "type": "object",
+        "required": [
+          "pack_id",
+          "model",
+          "version",
+          "status",
+          "ts"
+        ],
+        "title": "EdgeVersionReport"
+      },
+      "FeedbackIn": {
+        "properties": {
+          "pack_id": {
+            "type": "string",
+            "title": "Pack Id"
+          },
+          "cell": {
+            "type": "integer",
+            "maximum": 3.0,
+            "minimum": 0.0,
+            "title": "Cell"
+          },
+          "ts": {
+            "type": "number",
+            "title": "Ts",
+            "description": "판정 시각 (epoch 초)"
+          },
+          "predicted": {
+            "type": "string",
+            "title": "Predicted"
+          },
+          "corrected": {
+            "type": "string",
+            "title": "Corrected",
+            "description": "사람이 확인한 실제 상태"
+          },
+          "note": {
+            "type": "string",
+            "title": "Note",
+            "default": ""
+          }
+        },
+        "type": "object",
+        "required": [
+          "pack_id",
+          "cell",
+          "ts",
+          "predicted",
+          "corrected"
+        ],
+        "title": "FeedbackIn"
+      },
+      "GateDecision": {
+        "properties": {
+          "candidate": {
+            "type": "string",
+            "title": "Candidate"
+          },
+          "production": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Production",
+            "description": "비교 대상이었던 운영 버전"
+          },
+          "metric": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Metric"
+          },
+          "candidate_score": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Candidate Score"
+          },
+          "production_score": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Production Score"
+          },
+          "passed": {
+            "type": "boolean",
+            "title": "Passed"
+          },
+          "reasons": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Reasons",
+            "description": "탈락 이유. 통과면 빈 목록",
+            "default": []
+          },
+          "evaluated_at": {
+            "type": "string",
+            "title": "Evaluated At"
+          },
+          "forced": {
+            "type": "boolean",
+            "title": "Forced",
+            "description": "게이트 탈락인데 사람이 강제로 승격했는지",
+            "default": false
+          }
+        },
+        "type": "object",
+        "required": [
+          "candidate",
+          "passed",
+          "evaluated_at"
+        ],
+        "title": "GateDecision"
+      },
+      "HTTPValidationError": {
+        "properties": {
+          "detail": {
+            "items": {
+              "$ref": "#/components/schemas/ValidationError"
+            },
+            "type": "array",
+            "title": "Detail"
+          }
+        },
+        "type": "object",
+        "title": "HTTPValidationError"
+      },
+      "Manifest": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "version": {
+            "type": "string",
+            "title": "Version"
+          },
+          "stage": {
+            "type": "string",
+            "enum": [
+              "draft",
+              "production",
+              "archived"
+            ],
+            "title": "Stage",
+            "default": "draft"
+          },
+          "sha256": {
+            "type": "string",
+            "title": "Sha256",
+            "description": "model.json의 SHA-256"
+          },
+          "size_bytes": {
+            "type": "integer",
+            "title": "Size Bytes"
+          },
+          "created_at": {
+            "type": "string",
+            "title": "Created At"
+          },
+          "promoted_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Promoted At"
+          },
+          "metrics": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Metrics",
+            "default": {}
+          },
+          "input_spec": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Input Spec",
+            "description": "채널 순서, 샘플링 주기 등. 엣지 코드와 반드시 같아야 한다",
+            "default": {}
+          },
+          "data_range": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Data Range",
+            "description": "어떤 데이터로 학습했는지 (팩, 기간, 샘플 수, 출처)",
+            "default": {}
+          },
+          "files": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "title": "Files",
+            "description": "패키지에 들어가는 파일별 SHA-256. 엣지가 OTA 적용 전에 검증한다",
+            "default": {}
+          },
+          "gate": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/GateDecision"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "name",
+          "version",
+          "sha256",
+          "size_bytes",
+          "created_at"
+        ],
+        "title": "Manifest"
+      },
+      "ModelList": {
+        "properties": {
+          "models": {
+            "items": {
+              "$ref": "#/components/schemas/Manifest"
+            },
+            "type": "array",
+            "title": "Models"
+          }
+        },
+        "type": "object",
+        "required": [
+          "models"
+        ],
+        "title": "ModelList"
+      },
+      "RulRequest": {
+        "properties": {
+          "cycle": {
+            "items": {
+              "type": "number"
+            },
+            "type": "array",
+            "title": "Cycle",
+            "description": "사이클 번호 (오름차순)"
+          },
+          "capacitance_f": {
+            "items": {
+              "type": "number"
+            },
+            "type": "array",
+            "title": "Capacitance F",
+            "description": "사이클별 정전용량 (F)"
+          },
+          "esr_ohm": {
+            "items": {
+              "type": "number"
+            },
+            "type": "array",
+            "title": "Esr Ohm",
+            "description": "사이클별 내부저항 (Ω)"
+          }
+        },
+        "type": "object",
+        "required": [
+          "cycle",
+          "capacitance_f",
+          "esr_ohm"
+        ],
+        "title": "RulRequest",
+        "description": "한 셀의 열화 이력. 보통 ④ 열화 추세 결과를 그대로 넣는다."
+      },
+      "TrainJob": {
+        "properties": {
+          "job_id": {
+            "type": "string",
+            "title": "Job Id"
+          },
+          "model": {
+            "type": "string",
+            "title": "Model"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "queued",
+              "running",
+              "succeeded",
+              "failed"
+            ],
+            "title": "Status"
+          },
+          "trigger": {
+            "type": "string",
+            "title": "Trigger",
+            "description": "manual(사람) / scheduler(자동 재학습)",
+            "default": "manual"
+          },
+          "created_at": {
+            "type": "string",
+            "title": "Created At"
+          },
+          "finished_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Finished At"
+          },
+          "version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Version",
+            "description": "학습이 끝나 등록된 모델 버전"
+          },
+          "promoted": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Promoted",
+            "description": "auto_promote일 때 승격됐는지"
+          },
+          "gate": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/GateDecision"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          }
+        },
+        "type": "object",
+        "required": [
+          "job_id",
+          "model",
+          "status",
+          "created_at"
+        ],
+        "title": "TrainJob"
+      },
+      "TrainRequest": {
+        "properties": {
+          "pack_id": {
+            "type": "string",
+            "title": "Pack Id",
+            "description": "학습 데이터를 가져올 팩",
+            "default": "pack-01"
+          },
+          "start": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Start",
+            "description": "학습 구간 시작. 비우면 데이터 소스 기본값"
+          },
+          "end": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "End"
+          },
+          "auto_promote": {
+            "type": "boolean",
+            "title": "Auto Promote",
+            "description": "학습이 끝나면 게이트를 거쳐 통과 시 바로 운영으로 승격",
+            "default": false
+          },
+          "dataset": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "ren",
+                  "synthetic"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dataset",
+            "description": "⑤ 잔여 수명 학습 데이터. ren(기본, Ren SCs) / synthetic(코드 확인용 가짜 곡선)"
+          }
+        },
+        "type": "object",
+        "title": "TrainRequest"
+      },
+      "ValidationError": {
+        "properties": {
+          "loc": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer"
+                }
+              ]
+            },
+            "type": "array",
+            "title": "Location"
+          },
+          "msg": {
+            "type": "string",
+            "title": "Message"
+          },
+          "type": {
+            "type": "string",
+            "title": "Error Type"
+          },
+          "input": {
+            "title": "Input"
+          },
+          "ctx": {
+            "type": "object",
+            "title": "Context"
+          }
+        },
+        "type": "object",
+        "required": [
+          "loc",
+          "msg",
+          "type"
+        ],
+        "title": "ValidationError"
+      }
+    }
+  }
+}

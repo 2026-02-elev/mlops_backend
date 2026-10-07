@@ -1,0 +1,187 @@
+# CellGuard MLOps
+
+CellGuard 서버의 MLOps 컨테이너. 학습·재학습, 모델 저장소, 배포 게이트, OTA 패키지, 서버 AI, 모니터링을 맡는다.
+아키텍처 명세서(SAD v0.1)의 MLOps 컨테이너, OTA 패키지(4.2), 모델 배치(4.3), 데이터 모델(5.4), 모니터링(8장)을 따른다.
+
+## 문서
+
+| 문서 | 내용 |
+| --- | --- |
+| [docs/GUIDE.md](docs/GUIDE.md) | 핵심 개념, 학습부터 엣지 적용까지의 흐름, 모델별 설명. **처음이면 여기부터** |
+| [docs/API.md](docs/API.md) | 엔드포인트와 요청·응답 형식 (코드에서 자동 생성) |
+| [docs/openapi.json](docs/openapi.json) | 같은 명세를 도구(Swagger, Postman 등)로 불러올 수 있는 파일 |
+| [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) | 자주 겪는 오류와 해결 |
+
+## 구조
+
+```
+app/
+├── main.py               앱 생성, 라우터 연결, 시작·종료 처리
+├── config.py             환경변수
+├── schemas.py            요청·응답 형식 = 다른 담당과의 약속 (/docs에 그대로 문서화)
+├── routers/              HTTP 창구. 입력 확인 → core 호출 → 응답만 한다
+│   ├── health.py         /health
+│   ├── models.py         /models    저장소, 게이트 판정, 운영 승격, OTA 패키지
+│   ├── train.py          /train     학습 시작, 작업 목록·상태
+│   ├── predict.py        /predict   서버 AI (④⑤ 동작, ⑥ 미구현)
+│   ├── feedback.py       /feedback  라벨 정정
+│   ├── edge.py           /edge      엣지 적용 버전 보고 (배포 이력)
+│   └── ops.py            /monitoring, /scheduler  드리프트 감시, 자동 재학습
+├── core/                 실제 일. HTTP와 상관없이 동작한다
+│   ├── registry.py       모델 저장소 (버전, 단계, 파일별 체크섬, 학습 데이터 범위)
+│   ├── gate.py           배포 판단 게이트 (운영 버전보다 나을 때만 승격)
+│   ├── packaging.py      OTA 패키지 zip
+│   ├── jobs.py           학습 작업 실행과 기록
+│   ├── monitoring.py     잔차 드리프트, 이상 판정률
+│   ├── scheduler.py      자동 재학습 (확인 → 학습 → 게이트 → 승격)
+│   ├── store.py          임시 저장소 (DB 대신 파일)
+│   └── data_client.py    학습 데이터 가져오기 (지금은 가짜, 나중에 Gateway → 시계열 DB)
+├── pipelines/
+│   ├── residual.py       ② 잔차 모델 학습 + 테스트 벡터 생성
+│   ├── degradation.py    ④ 정전용량·내부저항 추정
+│   └── rul.py            ⑤ 잔여 수명 (가우시안 프로세스, Ren SCs 데이터)
+└── edge_ref/             엣지 담당에게 넘길 기준 구현 (numpy와 표준 라이브러리만)
+    ├── residual.py       엣지가 ②를 실행하는 방식
+    └── ota_agent.py      엣지 OTA 에이전트 (확인 → 받기 → 검증 → 적용 → 보고 → 되돌림)
+scripts/
+├── demo_ota.py           배포 전 과정 시연
+└── export_api.py         API 명세 문서 생성
+docs/                     가이드, 문제 해결, API 명세 (API.md·openapi.json은 export_api.py가 생성)
+tests/test_api.py         전체 흐름 테스트
+.github/workflows/        깃허브에 올리면 자동 테스트
+```
+
+## 구현 상태
+
+| 기능 | 경로 | 상태 |
+| --- | --- | --- |
+| 상태 확인 | `GET /health` | 동작 |
+| 모델 목록·조회·운영 버전 | `GET /models`, `/models/{name}/{version}`, `/models/{name}/production` | 동작 |
+| 게이트 판정만 해보기 | `POST /models/{name}/{version}/evaluate` | 동작 |
+| 운영 승격 | `POST /models/{name}/{version}/promote` | 동작. 게이트 탈락이면 409, `?force=true`로 강제 가능(기록됨) |
+| OTA 패키지 | `GET /models/{name}/{version}/package` | 동작. 파일별 체크섬 + 테스트 벡터 포함 |
+| ② 학습 | `POST /train/residual` | 동작 (가짜 데이터) |
+| ⑤ 학습 | `POST /train/rul` | 코드 완료. Ren 데이터가 오면 동작. `"dataset": "synthetic"`으로 코드 확인 가능 |
+| 학습 작업 | `GET /train/jobs`, `/train/jobs/{id}` | 동작 |
+| ④ 열화 추세 | `POST /predict/degradation` | 동작 |
+| ⑤ 잔여 수명 예측 | `POST /predict/rul` | 동작 (운영 중인 ⑤ 모델 필요) |
+| ③ 분류기, ⑥ 오토인코더 | | 501 (리그 데이터 필요) |
+| 라벨 정정 | `POST`, `GET /feedback` | 동작 (임시 파일 저장소) |
+| 엣지 버전 보고 | `POST`, `GET /edge/versions` | 동작 (임시 파일 저장소) |
+| 모니터링 | `GET /monitoring/residual` | 동작 |
+| 자동 재학습 | `GET /scheduler`, `POST /scheduler/tick` | 동작. 주기 실행은 `RETRAIN_INTERVAL_MIN`으로 켬 |
+
+## 핵심 흐름
+
+```
+학습 ─→ 등록(draft) ─→ 게이트 ─통과→ 운영(production) ─→ OTA 패키지 ─→ 엣지 검증 ─통과→ 적용 → 보고
+                          └탈락→ draft로 남음 (이유 기록)          └실패→ 지금 버전 유지 → 보고
+운영 중: 모니터링(드리프트) · 라벨 정정 누적 ─→ 자동 재학습 ─→ 다시 게이트
+```
+
+### 배포 게이트
+
+새 버전은 **지금 운영 버전보다 같거나 나을 때만** 운영으로 올라간다. 절대 기준(너무 나쁘면 무조건 탈락)도 있다.
+판정 결과는 manifest의 `gate`에 남는다. 정책은 `core/gate.py`의 `POLICIES`.
+
+### OTA 패키지와 엣지 검증
+
+패키지에는 `model.json`, `test_vectors.json`, `manifest.json`이 들어 있다. 엣지 OTA 에이전트(`app/edge_ref/ota_agent.py`)는
+
+1. 패키지 체크섬을 응답 헤더 `X-Package-SHA256`과 비교한다 (전송 중 손상)
+2. 파일별 체크섬을 `manifest["files"]`와 비교한다
+3. `test_vectors.json`의 입력을 자기 추론 코드에 넣어 기대 출력과 비교한다 (학습-서빙 불일치)
+
+셋 다 통과할 때만 적용하고, 지금 버전은 `previous`로 보관한다. 결과는 `POST /edge/versions`로 보고한다.
+보고 상태: `applied`(적용) / `failed`(검증 실패, 지금 버전 유지) / `rolled_back`(되돌림, version은 되돌린 뒤 버전).
+
+전달 방식이 미정이라 에이전트는 pull 방식(엣지가 주기적으로 확인)으로 만들었다. push로 정해지면 알림을 받을 때 `check_and_apply()`를 부르면 된다.
+
+### 모니터링과 자동 재학습
+
+운영 중인 ② 모델로 최근 데이터를 다시 계산해서, 잔차가 학습 때보다 1.5배 넘게 커지면 드리프트로 본다.
+자동 재학습은 다음 중 하나면 실행된다: 운영 모델 없음 / 드리프트 / 라벨 정정이 기준 건수 이상 누적.
+
+### ⑤ 잔여 수명
+
+Ren SCs 데이터를 사이클별 표로 바꾼 `{DATA_DIR}/ren/cycles.csv`(열: `cell_id, cycle, capacitance_f, esr_ohm`)를 읽는다.
+원본 Excel을 이 표로 바꾸는 변환기는 데이터를 받은 뒤 실제 파일 구조를 보고 만든다.
+수명 끝 기준(정전용량 80%)도 Ren 셀이 실제로 어디까지 떨어지는지 보고 정한다.
+
+## 실행
+
+```
+docker compose up -d                 # 개발 모드 (코드 고치면 바로 반영)
+docker compose logs -f               # 로그
+docker compose down                  # 컨테이너 삭제. 볼륨은 남는다
+```
+
+`requirements*.txt`나 `Dockerfile`을 고쳤을 때만 `docker compose up --build -d`.
+API 문서(화면): http://localhost:8000/docs
+
+## 테스트
+
+```
+docker compose exec mlops python -m pytest -q -p no:cacheprovider tests
+```
+
+테스트는 임시 폴더를 쓰므로 실제 볼륨은 건드리지 않는다.
+
+## 배포 시연
+
+```
+docker compose exec mlops python -m scripts.demo_ota
+```
+
+학습 → 승격 → 엣지 적용 → 손상된 패키지 거부 → 버그 있는 엣지 코드 거부 → 새 버전 적용 → 되돌림까지 차례로 보여준다.
+실행 중인 서버에 실제로 요청하므로 실행할 때마다 모델 저장소에 새 버전이 쌓인다.
+
+## API 명세 문서
+
+```
+docker compose exec mlops python -m scripts.export_api
+```
+
+`docs/API.md`(팀 공유용 표)와 `docs/openapi.json`(Gateway 담당이 도구로 불러올 수 있는 명세)을 만든다.
+
+## 직접 해보기
+
+```
+curl -X POST localhost:8000/train/residual -H "Content-Type: application/json" -d '{"auto_promote": true}'
+curl localhost:8000/train/jobs                          # 작업 결과, 게이트 판정
+curl localhost:8000/models/residual/production          # 운영 버전
+curl -OJ localhost:8000/models/residual/v1/package      # OTA 패키지
+curl localhost:8000/monitoring/residual                 # 드리프트 확인
+curl -X POST localhost:8000/scheduler/tick              # 자동 재학습 한 번 실행
+curl -X POST localhost:8000/predict/degradation -H "Content-Type: application/json" -d '{"cell": 0}'
+curl -X POST localhost:8000/train/rul -H "Content-Type: application/json" -d '{"dataset": "synthetic", "auto_promote": true}'
+```
+
+## 환경변수
+
+| 이름 | 기본값 | 뜻 |
+| --- | --- | --- |
+| `MODEL_DIR` | `/srv/models` | 모델 저장소 (볼륨 `mlops_models`) |
+| `DATA_DIR` | `/srv/data` | 작업 기록, 피드백, 엣지 보고, Ren 데이터 (볼륨 `mlops_data`) |
+| `DATA_SOURCE` | `demo` | ② 학습·④ 추정 데이터 출처. 시계열 DB가 연결되면 바꾼다 |
+| `GATEWAY_URL` | (빈 값) | API Gateway 주소 [미정] |
+| `RETRAIN_INTERVAL_MIN` | `0` | 자동 재학습 확인 주기(분). 0이면 끔 |
+| `FEEDBACK_RETRAIN_THRESHOLD` | `20` | 라벨 정정이 이만큼 쌓이면 재학습 |
+
+## 임시로 해둔 것 (팀 결정 후 바꿀 곳)
+
+| 지금 | 나중에 | 바꿀 파일 |
+| --- | --- | --- |
+| 가짜 학습 데이터 (`DATA_SOURCE=demo`) | Gateway → 시계열 DB 조회 | `core/data_client.py` |
+| 피드백·엣지 보고·작업 기록을 파일에 저장 | DB | `core/store.py`, `core/jobs.py` |
+| 판정 임계값, 게이트 기준, ⑤ 수명 끝 기준 | 리그·Ren 데이터로 결정 | `pipelines/residual.py`, `core/gate.py`, `pipelines/rul.py` |
+| OTA는 pull 방식 기준 구현까지 | pull / push 방식 결정 후 전달 | Gateway·엣지 담당과 협의 |
+| 로컬 git 저장소 (원격 레포 없음) | 팀 GitHub 레포에 올리기 | 레포 구조 결정 후 |
+
+## 다음 할 일
+
+- [ ] Ren 데이터 받기 → 사이클별 표 변환기 → ⑤ 실제 학습, ④ 방법 검증
+- [ ] 엣지 담당에게 `edge_ref/`와 테스트 벡터 형식 공유
+- [ ] Gateway 담당에게 `docs/API.md`, `docs/openapi.json` 공유
+- [ ] Gateway·시계열 DB·DB가 정해지면 임시 구현 교체
+- [ ] ③ 분류기, ⑥ 오토인코더 (리그 데이터)

@@ -176,7 +176,6 @@ curl -X POST localhost:8000/train/rul -H "Content-Type: application/json" -d '{"
 | 피드백·엣지 보고·작업 기록을 파일에 저장 | DB | `core/store.py`, `core/jobs.py` |
 | 판정 임계값, 게이트 기준, ⑤ 수명 끝 기준 | 리그·Ren 데이터로 결정 | `pipelines/residual.py`, `core/gate.py`, `pipelines/rul.py` |
 | OTA는 pull 방식 기준 구현까지 | pull / push 방식 결정 후 전달 | Gateway·엣지 담당과 협의 |
-| 개인 비공개 레포 `j52367/cellguard-mlops` | 팀 GitHub 조직으로 옮기기 (Transfer 또는 서버 레포의 `mlops/`로 합치기) | 레포 구조 결정 후 |
 
 ## 다음 할 일
 
@@ -184,4 +183,5 @@ curl -X POST localhost:8000/train/rul -H "Content-Type: application/json" -d '{"
 - [ ] 엣지 담당에게 `edge_ref/`와 테스트 벡터 형식 공유
 - [ ] Gateway 담당에게 `docs/API.md`, `docs/openapi.json` 공유
 - [ ] Gateway·시계열 DB·DB가 정해지면 임시 구현 교체
+- [ ] 서버 컨테이너 전체를 한 번에 띄우는 통합 compose를 어느 레포에 둘지 팀과 정하기
 - [ ] ③ 분류기, ⑥ 오토인코더 (리그 데이터)

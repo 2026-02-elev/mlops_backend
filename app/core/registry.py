@@ -41,15 +41,38 @@ def _encode(obj) -> bytes:
 def register(name: str, model: dict, metrics: dict | None = None, input_spec: dict | None = None,
              data_range: dict | None = None, extra_files: dict | None = None) -> dict:
     """모델을 새 버전으로 저장하고 manifest를 돌려준다. 버전은 v1, v2, ... 순서로 붙는다."""
+    files = {"model.json": _encode(model)}
+    for fname, obj in (extra_files or {}).items():
+        files[fname] = _encode(obj)
+    return _store(name, files, metrics, input_spec, data_range)
+
+
+def import_package(name: str, files: dict[str, bytes]) -> dict:
+    """다른 곳(GPU PC 등)에서 학습해 등록한 모델 패키지를 이 저장소에 새 버전으로 들인다.
+    패키지 형식은 OTA 패키지와 같다 (packaging.build). 파일별 체크섬이 맞지 않으면 ValueError.
+    원래 저장소의 버전·만든 시각은 data_range["imported_from"]에 남긴다. 단계는 draft, 게이트는 다시 거친다."""
+    if "manifest.json" not in files or "model.json" not in files:
+        raise ValueError("manifest.json과 model.json이 있어야 함")
+    src = json.loads(files["manifest.json"])
+    if src.get("name") != name:
+        raise ValueError(f"패키지의 모델 이름 {src.get('name')}이 {name}과 다름")
+    expected = src.get("files") or {"model.json": src.get("sha256")}
+    for fname, sha in expected.items():
+        if fname not in files or _sha(files[fname]) != sha:
+            raise ValueError(f"{fname} 체크섬 불일치 또는 파일 없음")
+    payload = {fname: files[fname] for fname in expected}
+    data_range = dict(src.get("data_range") or {})
+    data_range["imported_from"] = {"version": src.get("version"), "created_at": src.get("created_at"),
+                                   "sha256": src.get("sha256")}
+    return _store(name, payload, src.get("metrics"), src.get("input_spec"), data_range)
+
+
+def _store(name, files: dict[str, bytes], metrics, input_spec, data_range) -> dict:
     base = model_dir() / name
     existing = [int(p.name[1:]) for p in base.glob("v*") if p.name[1:].isdigit()]
     version = f"v{max(existing, default=0) + 1}"
     folder = _folder(name, version)
     folder.mkdir(parents=True)
-
-    files = {"model.json": _encode(model)}
-    for fname, obj in (extra_files or {}).items():
-        files[fname] = _encode(obj)
     for fname, data in files.items():
         (folder / fname).write_bytes(data)
 

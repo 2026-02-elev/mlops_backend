@@ -109,9 +109,16 @@ cg-sim generate --config synth_ml.synth.yaml --out data/telemetry/synth_ml --no-
 # 4. 학습·평가 → reports/<시각>/report.md
 python -m scripts.train_all --data data/telemetry/synth_ml
 
-# 5. (선택) 모델 저장소에 등록하고 게이트를 통과하면 운영 승격
+# 5. 모델 저장소(models/)에 등록하고 게이트를 통과하면 운영 승격
 MODEL_DIR=models python -m scripts.train_all --data data/telemetry/synth_ml --register --promote
+
+# 6. MLOps 서버로 올리기 (서버가 다시 체크섬 확인 → 새 버전 등록 → 게이트 → 운영 승격)
+python -m scripts.upload_models --model-dir models --server http://<서버 주소>:8000 --promote
 ```
+
+서버에 네트워크로 닿지 않으면 `models/` 폴더를 서버 쪽 컴퓨터로 옮긴 뒤 거기서 6번을 `--server http://localhost:8000`으로 실행한다.
+올라간 ②③은 서버의 OTA 패키지로 엣지에 내려가고, ⑥은 `/predict/anomaly`에서 바로 쓰인다.
+서버 버전 번호는 서버 저장소 기준으로 새로 붙고, 원래 버전은 manifest의 `data_range.imported_from`에 남는다.
 
 `--use-current`를 붙이면 ②③이 팩 전류를 입력으로 쓴다 (INA219를 사게 되면 비교용).
 ③과 ⑥은 GPU가 있으면 자동으로 GPU에서 학습한다. 모델이 작아서 CPU로도 몇 분이면 끝난다.

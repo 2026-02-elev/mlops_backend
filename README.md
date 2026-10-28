@@ -70,6 +70,7 @@ tests/test_api.py         전체 흐름 테스트
 | 게이트 판정만 해보기 | `POST /models/{name}/{version}/evaluate` | 동작 |
 | 운영 승격 | `POST /models/{name}/{version}/promote` | 동작. 게이트 탈락이면 409, `?force=true`로 강제 가능(기록됨) |
 | OTA 패키지 | `GET /models/{name}/{version}/package` | 동작. 파일별 체크섬 + 테스트 벡터 포함 |
+| 모델 가져오기 | `POST /models/{name}/import` | 동작. GPU PC에서 학습한 패키지를 체크섬 확인 후 새 버전으로 등록 (`scripts/upload_models.py`) |
 | ② 학습 | `POST /train/residual` | 동작. 고장 탐지율·오경보·① TRIP 비교까지 평가 |
 | ③ 학습 | `POST /train/classifier` | 동작 (PyTorch). OTA 패키지에 테스트 벡터 포함 |
 | ⑥ 학습 | `POST /train/anomaly` | 동작 (PyTorch, 서버 전용) |

@@ -1,7 +1,11 @@
-from fastapi import APIRouter, HTTPException, Response
+import hashlib
+import io
+import zipfile
+
+from fastapi import APIRouter, HTTPException, Request, Response
 
 from app.core import gate, packaging, registry
-from app.schemas import GateDecision, Manifest, ModelList
+from app.schemas import GateDecision, Manifest, ModelList, ModelName
 
 router = APIRouter(prefix="/models", tags=["모델 저장소"])
 
@@ -14,6 +18,31 @@ def _not_found(name, version):
 def list_models(name: str | None = None):
     """저장된 모델 버전 목록. name을 주면 그 모델만."""
     return {"models": registry.list_models(name)}
+
+
+@router.post("/{name}/import", response_model=Manifest, status_code=201,
+             responses={400: {"description": "패키지가 깨졌거나 체크섬이 맞지 않음"}},
+             openapi_extra={"requestBody": {"required": True,
+                                            "content": {"application/zip": {"schema": {"type": "string",
+                                                                                       "format": "binary"}}}}})
+async def import_model(name: ModelName, request: Request, promote: bool = False):
+    """다른 곳(GPU PC)에서 학습한 모델 패키지(zip)를 새 버전으로 들인다. 형식은 OTA 패키지와 같다.
+    헤더 X-Package-SHA256이 있으면 전송 중 손상을 확인한다. 게이트를 다시 거치고,
+    promote=true이면 통과했을 때 운영으로 올린다. 게이트에서 탈락해도 draft로는 등록된다."""
+    data = await request.body()
+    expected = request.headers.get("x-package-sha256")
+    if expected and hashlib.sha256(data).hexdigest() != expected:
+        raise HTTPException(400, "패키지 체크섬 불일치 (전송 중 손상)")
+    try:
+        with zipfile.ZipFile(io.BytesIO(data)) as z:
+            files = {n: z.read(n) for n in z.namelist()}
+        manifest = registry.import_package(name, files)
+    except (zipfile.BadZipFile, ValueError, KeyError) as e:
+        raise HTTPException(400, f"패키지를 들일 수 없음: {e}")
+    decision = gate.evaluate(name, manifest["version"])
+    if promote and decision["passed"]:
+        return registry.promote(name, manifest["version"])
+    return registry.get(name, manifest["version"])
 
 
 @router.get("/{name}/production", response_model=Manifest)

@@ -140,6 +140,35 @@ def test_package_checksums_and_test_vectors_reproduce_on_edge_reference(client):
     assert client.get("/models/residual/v1/package").content == content   # 같은 모델이면 같은 패키지
 
 
+def test_import_package_from_another_registry(client):
+    """GPU PC에서 학습해 등록한 모델을 패키지로 받아 새 버전으로 들인다."""
+    _train(client)
+    content, files = _package(client, "residual", "v1")
+    r = client.post("/models/residual/import?promote=true", content=content,
+                    headers={"Content-Type": "application/zip",
+                             "X-Package-SHA256": hashlib.sha256(content).hexdigest()})
+    assert r.status_code == 201, r.text
+    m = r.json()
+    assert m["version"] == "v2" and m["stage"] == "production" and m["gate"]["passed"] is True
+    assert m["data_range"]["imported_from"]["version"] == "v1"
+    assert m["files"] == json.loads(files["manifest.json"])["files"]          # 파일이 바이트 그대로 들어왔다
+
+    bad = client.post("/models/residual/import", content=content[:-1] + bytes([content[-1] ^ 0xFF]),
+                      headers={"Content-Type": "application/zip",
+                               "X-Package-SHA256": hashlib.sha256(content).hexdigest()})
+    assert bad.status_code == 400 and "체크섬" in bad.json()["detail"]
+    with zipfile.ZipFile(io.BytesIO(content)) as z:                           # 모델 파일을 바꿔치기한 패키지
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as out:
+            for n in z.namelist():
+                out.writestr(n, z.read(n) if n != "model.json" else b'{"coef": []}')
+    tampered = client.post("/models/residual/import", content=buf.getvalue(),
+                           headers={"Content-Type": "application/zip"})
+    assert tampered.status_code == 400 and "model.json" in tampered.json()["detail"]
+    assert client.post("/models/classifier/import", content=content,
+                       headers={"Content-Type": "application/zip"}).status_code == 400   # 이름이 다름
+
+
 # ---- 서버 AI ----
 
 def test_degradation_recovers_demo_cell_capacitance(client):

@@ -127,7 +127,7 @@ class Detector:
         for s in out:
             s["max_error"] = round(s["max_error"], 4)
             s["suspect_cell"] = int(np.argmax(s["cell_share"])) + 1
-            s["cell_share"] = np.round(s["cell_share"], 3).tolist()
+            s["cell_share"] = np.round(np.asarray(s["cell_share"], dtype=float), 3).tolist()
         return out
 
 

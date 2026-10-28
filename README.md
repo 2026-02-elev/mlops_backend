@@ -195,7 +195,7 @@ curl -X POST localhost:8000/train/rul -H "Content-Type: application/json" -d '{"
 
 ## 다음 할 일
 
-- [ ] RTX 3090 PC에서 합성 run 400개로 ②③⑥ 학습·평가 (`docs/AI_MODELS.md`)
+- [x] RTX 3090 PC에서 합성 run 400개로 ②③⑥ 학습·평가 (결과: `docs/results/2026-10-28_synth400_rtx3090.md`)
 - [ ] 리그 정상·고장 주입 데이터가 나오면 ②③⑥ 재학습·최종 검증
 - [ ] 하드웨어 담당과 확인: INA219 구매, 온도 센서 수정, 부하 중 셀 전압 측정 (SAD 10.4)
 - [ ] Ren 데이터 받기 → 사이클별 표 변환기 → ⑤ 실제 학습, ④ 방법 검증

@@ -5,8 +5,8 @@
 | 모델 | 위치 | 이 레포에서 | 학습 데이터 |
 | --- | --- | --- | --- |
 | ① 고정 임계값 | 엣지 Nano 펌웨어 | 만들지 않음. 펌웨어(`arudino-firmware`) 몫이고 AI가 바꿀 수 없다 (ADR-006). ②③⑥ 평가 때 비교 기준(TRIP)으로만 쓴다 | — |
-| ② 잔차 + EWMA | 엣지 Pi Zero W | `pipelines/residual.py` 학습, `edge_ref/residual.py` 추론 | 정상 run (라벨 불필요) |
-| ③ 고장 분류기 | 엣지 Pi Zero W | `pipelines/classifier.py` 학습(PyTorch), `edge_ref/classifier.py` 추론(numpy) | 라벨 있는 run |
+| ② 잔차 + EWMA | 엣지 Pi Zero 2 WH | `pipelines/residual.py` 학습, `edge_ref/residual.py` 추론 | 정상 run (라벨 불필요) |
+| ③ 고장 분류기 | 엣지 Pi Zero 2 WH | `pipelines/classifier.py` 학습(PyTorch), `edge_ref/classifier.py` 추론(numpy) | 라벨 있는 run |
 | ④ 열화 추세 | 서버 | `pipelines/degradation.py` 추정 (학습 없음) | — |
 | ⑤ 잔여 수명 | 서버 | `pipelines/rul.py` (가우시안 프로세스) | Ren SCs (대기 중) |
 | ⑥ 오토인코더 | 서버 | `pipelines/anomaly.py` (PyTorch) | 정상 run |

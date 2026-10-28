@@ -1,4 +1,4 @@
-# CellGuard MLOps API 명세 (v0.5.0)
+# CellGuard MLOps API 명세 (v0.6.0)
 
 학습, 모델 저장소, 배포 게이트, OTA 패키지, 서버 AI, 모니터링. 운영에서는 API Gateway를 통해서만 호출된다.
 
@@ -33,9 +33,9 @@
 
 | 메서드 | 경로 | 설명 | 요청 본문 | 성공 | 그 외 응답 |
 | --- | --- | --- | --- | --- | --- |
-| `POST` | `/predict/degradation` | ④ 열화 추세: 구간별 정전용량·내부저항 추정값과 첫 구간 대비 변화율(%). | CellQuery | 200 | - |
+| `POST` | `/predict/degradation` | ④ 열화 추세: 충전·방전 구간별 정전용량·내부저항 추정. 팩 전류가 없으면 팩 평균 대비 상대값. | CellQuery | 200 | - |
 | `POST` | `/predict/rul` | ⑤ 잔여 수명: 한 셀의 열화 이력으로 남은 사이클 수와 95% 신뢰구간을 낸다. | RulRequest | 200 | 409 |
-| `POST` | `/predict/anomaly` | ⑥ 오토인코더: 재구성 오차와 검토용 의심 구간 목록. | CellQuery | 200 | 501 |
+| `POST` | `/predict/anomaly` | ⑥ 오토인코더: 정상 패턴으로 복원되지 않는 구간을 검토용 의심 구간으로 낸다 (시작·끝·최대 오차·의심 셀). | PackQuery | 200 | 409 |
 
 ## 피드백
 
@@ -66,7 +66,7 @@
 | 필드 | 형식 | 필수 | 설명 |
 | --- | --- | --- | --- |
 | `pack_id` | string |  |  |
-| `cell` | integer |  |  |
+| `cell` | integer |  | 셀 번호 1~4 |
 | `start` | string / null |  |  |
 | `end` | string / null |  |  |
 
@@ -86,7 +86,7 @@
 | 필드 | 형식 | 필수 | 설명 |
 | --- | --- | --- | --- |
 | `pack_id` | string | 예 |  |
-| `cell` | integer | 예 |  |
+| `cell` | integer | 예 | 셀 번호 1~4 (텔레메트리와 같음) |
 | `ts` | number | 예 | 판정 시각 (epoch 초) |
 | `predicted` | string | 예 |  |
 | `corrected` | string | 예 | 사람이 확인한 실제 상태 |
@@ -129,6 +129,14 @@
 | --- | --- | --- | --- |
 | `models` | list[Manifest] | 예 |  |
 
+### PackQuery
+
+| 필드 | 형식 | 필수 | 설명 |
+| --- | --- | --- | --- |
+| `pack_id` | string |  |  |
+| `start` | string / null |  |  |
+| `end` | string / null |  |  |
+
 ### RulRequest
 
 한 셀의 열화 이력. 보통 ④ 열화 추세 결과를 그대로 넣는다.
@@ -163,3 +171,4 @@
 | `end` | string / null |  |  |
 | `auto_promote` | boolean |  | 학습이 끝나면 게이트를 거쳐 통과 시 바로 운영으로 승격 |
 | `dataset` | ren / synthetic / null |  | ⑤ 잔여 수명 학습 데이터. ren(기본, Ren SCs) / synthetic(코드 확인용 가짜 곡선) |
+| `use_current` | boolean / null |  | ② ③에서 팩 전류(INA219)를 입력으로 쓸지. 기본 false (INA219 미확보) |

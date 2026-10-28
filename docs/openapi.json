@@ -3,7 +3,7 @@
   "info": {
     "title": "CellGuard MLOps",
     "description": "학습, 모델 저장소, 배포 게이트, OTA 패키지, 서버 AI, 모니터링. 운영에서는 API Gateway를 통해서만 호출된다.",
-    "version": "0.5.0"
+    "version": "0.6.0"
   },
   "paths": {
     "/health": {
@@ -503,29 +503,17 @@
           "서버 AI"
         ],
         "summary": "Degradation",
-        "description": "④ 열화 추세: 구간별 정전용량·내부저항 추정값과 첫 구간 대비 변화율(%).",
+        "description": "④ 열화 추세: 충전·방전 구간별 정전용량·내부저항 추정. 팩 전류가 없으면 팩 평균 대비 상대값.",
         "operationId": "degradation_predict_degradation_post",
-        "parameters": [
-          {
-            "name": "window_s",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "number",
-              "default": 120.0,
-              "title": "Window S"
-            }
-          }
-        ],
         "requestBody": {
-          "required": true,
           "content": {
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/CellQuery"
               }
             }
-          }
+          },
+          "required": true
         },
         "responses": {
           "200": {
@@ -598,13 +586,13 @@
           "서버 AI"
         ],
         "summary": "Anomaly",
-        "description": "⑥ 오토인코더: 재구성 오차와 검토용 의심 구간 목록.",
+        "description": "⑥ 오토인코더: 정상 패턴으로 복원되지 않는 구간을 검토용 의심 구간으로 낸다 (시작·끝·최대 오차·의심 셀).",
         "operationId": "anomaly_predict_anomaly_post",
         "requestBody": {
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/CellQuery"
+                "$ref": "#/components/schemas/PackQuery"
               }
             }
           },
@@ -619,8 +607,8 @@
               }
             }
           },
-          "501": {
-            "description": "미구현"
+          "409": {
+            "description": "운영 중인 ⑥ 모델이 없음"
           },
           "422": {
             "description": "Validation Error",
@@ -895,10 +883,11 @@
           },
           "cell": {
             "type": "integer",
-            "maximum": 3.0,
-            "minimum": 0.0,
+            "maximum": 4.0,
+            "minimum": 1.0,
             "title": "Cell",
-            "default": 0
+            "description": "셀 번호 1~4",
+            "default": 1
           },
           "start": {
             "anyOf": [
@@ -981,9 +970,10 @@
           },
           "cell": {
             "type": "integer",
-            "maximum": 3.0,
-            "minimum": 0.0,
-            "title": "Cell"
+            "maximum": 4.0,
+            "minimum": 1.0,
+            "title": "Cell",
+            "description": "셀 번호 1~4 (텔레메트리와 같음)"
           },
           "ts": {
             "type": "number",
@@ -1221,6 +1211,41 @@
         ],
         "title": "ModelList"
       },
+      "PackQuery": {
+        "properties": {
+          "pack_id": {
+            "type": "string",
+            "title": "Pack Id",
+            "default": "pack-01"
+          },
+          "start": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Start"
+          },
+          "end": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "End"
+          }
+        },
+        "type": "object",
+        "title": "PackQuery"
+      },
       "RulRequest": {
         "properties": {
           "cycle": {
@@ -1407,6 +1432,18 @@
             ],
             "title": "Dataset",
             "description": "⑤ 잔여 수명 학습 데이터. ren(기본, Ren SCs) / synthetic(코드 확인용 가짜 곡선)"
+          },
+          "use_current": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Use Current",
+            "description": "② ③에서 팩 전류(INA219)를 입력으로 쓸지. 기본 false (INA219 미확보)"
           }
         },
         "type": "object",

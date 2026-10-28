@@ -8,6 +8,7 @@ CellGuard 서버의 MLOps 컨테이너. 학습·재학습, 모델 저장소, 배
 | 문서 | 내용 |
 | --- | --- |
 | [docs/GUIDE.md](docs/GUIDE.md) | 핵심 개념, 학습부터 엣지 적용까지의 흐름, 모델별 설명. **처음이면 여기부터** |
+| [docs/PROGRESS.md](docs/PROGRESS.md) | 지금 어디까지 왔는지, 정해진 것, 확인이 필요한 것, 다음 할 일 |
 | [docs/AI_MODELS.md](docs/AI_MODELS.md) | AI 모델 ①~⑥ 설계, 합성 학습 데이터 만들기, RTX 3090 PC에서 학습하기 |
 | [docs/API.md](docs/API.md) | 엔드포인트와 요청·응답 형식 (코드에서 자동 생성) |
 | [docs/openapi.json](docs/openapi.json) | 같은 명세를 도구(Swagger, Postman 등)로 불러올 수 있는 파일 |

@@ -17,7 +17,9 @@
 | ④ 열화 추정 | 동작. 전류 없이 상대 정전용량 |
 | ⑤ 잔여 수명 | 코드 완료. Ren SCs 데이터 다운로드 대기 (아직 받지 말라는 결정) |
 | ⑥ 오토인코더 | 동작. 서버 전용, 검토용 |
-| 테스트 | 29개 통과 (Docker 컨테이너, 2026-10-28) |
+| 테스트 | 30개 통과 (Docker 컨테이너, 2026-10-28) |
+| 모델 가져오기 | `POST /models/{name}/import` + `scripts/upload_models.py`. GPU PC에서 학습한 모델을 서버 저장소로 |
+| 서버 운영 모델 (노트북 Docker) | 3090에서 학습한 ② v3, ③ v1, ⑥ v1. ②③은 OTA 테스트 벡터가 서버 환경에서도 그대로 재현됨 (`scripts/check_deploy.py`) |
 | SAD 문서 | `CloudAIoT/팀프로젝트_CellGuard/소프트웨어_아키텍처_명세서_CellGuard_v0.2.docx` (2026-10-28, v0.2) |
 
 ## 최근 결과 (합성 데이터 400 run, RTX 3090 PC, 2026-10-28)
@@ -80,7 +82,8 @@ hardware, docs, arudino-firmware, data-collector, data-generator (안용호) / a
 ## 다음 할 일
 
 1. (완료 2026-10-28) RTX 3090 PC에서 합성 run 400개로 ②③⑥ 학습·평가. 다음은 `--vary-cells`, `--use-current` 비교와 ③ 큰 모델(1D-CNN 등) 비교
-2. 리그 정상·고장 주입 데이터가 나오면 재학습·최종 검증
+2. 서버가 학습 때와 같은 종류의 데이터를 읽게 하기. 지금 서버는 `DATA_SOURCE=demo`(작은 가짜 데이터)라 합성 데이터로 학습한 ⑥이 모든 구간을 의심 구간으로 낸다 (데이터가 학습 분포와 달라서 생기는 정상적인 반응). 합성 test run을 `TELEMETRY_DIR`에 두고 `DATA_SOURCE=files`로 바꾸거나 Gateway 연동 후 실측으로
+3. 리그 정상·고장 주입 데이터가 나오면 재학습·최종 검증
 3. Ren 데이터 받기 → ⑤ 학습 (허락 후)
 4. 엣지 담당에게 `edge_ref/`, Gateway 담당에게 `docs/API.md` 공유
 

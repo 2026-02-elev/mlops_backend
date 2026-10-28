@@ -84,8 +84,8 @@ hardware, docs, arudino-firmware, data-collector, data-generator (안용호) / a
 1. (완료 2026-10-28) RTX 3090 PC에서 합성 run 400개로 ②③⑥ 학습·평가. 다음은 `--vary-cells`, `--use-current` 비교와 ③ 큰 모델(1D-CNN 등) 비교
 2. 서버가 학습 때와 같은 종류의 데이터를 읽게 하기. 지금 서버는 `DATA_SOURCE=demo`(작은 가짜 데이터)라 합성 데이터로 학습한 ⑥이 모든 구간을 의심 구간으로 낸다 (데이터가 학습 분포와 달라서 생기는 정상적인 반응). 합성 test run을 `TELEMETRY_DIR`에 두고 `DATA_SOURCE=files`로 바꾸거나 Gateway 연동 후 실측으로
 3. 리그 정상·고장 주입 데이터가 나오면 재학습·최종 검증
-3. Ren 데이터 받기 → ⑤ 학습 (허락 후)
-4. 엣지 담당에게 `edge_ref/`, Gateway 담당에게 `docs/API.md` 공유
+4. Ren 데이터 받기 → ⑤ 학습 (허락 후)
+5. 엣지 담당에게 `edge_ref/`, Gateway 담당에게 `docs/API.md` 공유
 
 ## 작업 환경 메모
 

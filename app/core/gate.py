@@ -5,16 +5,23 @@
   lower_is_better  낮을수록 좋은 지표인지
   limit            절대 기준. 이보다 나쁘면 운영 버전과 상관없이 탈락
   min_improvement  운영 버전보다 이 비율 이상 나아야 통과 (0이면 같거나 나으면 통과)
+  constraints      함께 지켜야 하는 다른 지표 {지표: (">=" 또는 "<=", 기준)}. 하나라도 어기면 탈락
 
 판정 결과는 후보 버전의 manifest["gate"]에 기록해서 나중에 왜 승격됐는지 추적할 수 있게 한다.
+기준값은 합성 데이터 기준으로 잡은 자리값이라 리그 데이터가 나오면 다시 정한다.
 """
 from datetime import datetime, timezone
 
 from app.core import registry
 
 POLICIES = {
-    # ② 잔차 모델: 가장 나쁜 셀의 검증 잔차(mV). 기준값은 가짜 데이터용이라 리그 데이터로 다시 정한다
-    "residual": {"metric": "val_rmse_mv_max", "lower_is_better": True, "limit": 10.0, "min_improvement": 0.0},
+    # ② 잔차 + EWMA: val 고장 이벤트 탐지율. 정상 운전 오경보는 시간당 1회 이하
+    "residual": {"metric": "val_event_recall", "lower_is_better": False, "limit": 0.5, "min_improvement": 0.0,
+                 "constraints": {"val_false_alarms_per_h": ("<=", 1.0)}},
+    # ③ 고장 분류기: val 창 단위 매크로 F1
+    "classifier": {"metric": "val_macro_f1", "lower_is_better": False, "limit": 0.5, "min_improvement": 0.0},
+    # ⑥ 오토인코더: val 정상/고장 창 구분 AUROC
+    "anomaly": {"metric": "val_auroc", "lower_is_better": False, "limit": 0.6, "min_improvement": 0.0},
     # ⑤ 잔여 수명: 검증 셀의 평균 절대 오차(사이클). 절대 기준은 Ren 데이터를 보고 정한다
     "rul": {"metric": "val_mae_cycles", "lower_is_better": True, "limit": None, "min_improvement": 0.0},
 }
@@ -62,6 +69,10 @@ def evaluate(name: str, version: str) -> dict:
         decision["reasons"].append(f"후보에 {metric} 지표가 없음")
     elif not _within_limit(cand_score, policy):
         decision["reasons"].append(f"{metric} {cand_score}가 절대 기준 {policy['limit']}을 넘음")
+    for name_c, (op, bound) in policy.get("constraints", {}).items():
+        value = candidate["metrics"].get(name_c)
+        if value is None or not (value <= bound if op == "<=" else value >= bound):
+            decision["reasons"].append(f"{name_c} {value}가 기준({op} {bound})을 만족하지 않음")
 
     if production is not None and production["version"] != version:
         prod_score = production["metrics"].get(metric)

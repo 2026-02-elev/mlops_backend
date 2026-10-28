@@ -3,7 +3,7 @@ import os
 from pathlib import Path
 
 SERVICE = "mlops"
-VERSION = "0.5.0"
+VERSION = "0.6.0"
 
 
 def model_dir() -> Path:
@@ -17,8 +17,13 @@ def data_dir() -> Path:
 
 
 def data_source() -> str:
-    """학습 데이터 출처. 시계열 DB가 연결되기 전에는 'demo'(가짜 데이터)."""
+    """학습 데이터 출처. demo(작은 가짜 데이터) / files(TELEMETRY_DIR의 파일) / gateway(예정)."""
     return os.environ.get("DATA_SOURCE", "demo")
+
+
+def telemetry_dir() -> Path:
+    """DATA_SOURCE=files일 때 읽을 normalized_sample_v1 데이터 위치 (합성 생성기 출력, 수집기 outbox)."""
+    return Path(os.environ.get("TELEMETRY_DIR", str(data_dir() / "telemetry")))
 
 
 def gateway_url() -> str:

@@ -21,20 +21,32 @@ def client(tmp_path, monkeypatch):
         yield c
 
 
-def _train(client, auto_promote=False):
-    r = client.post("/train/residual", json={"auto_promote": auto_promote})
+def _train(client, model="residual", auto_promote=False):
+    r = client.post(f"/train/{model}", json={"auto_promote": auto_promote})
     assert r.status_code == 202, r.text
     job = client.get(f"/train/jobs/{r.json()['job_id']}").json()
     assert job["status"] == "succeeded", job
     return job
 
 
-def _register_fake(metrics_max, std_mv=3.0):
-    """게이트 시험용으로 성능을 마음대로 정한 버전을 직접 등록한다."""
+def _register_fake(recall, false_alarms=0.0, std_mv=3.0):
+    """게이트 시험용으로 성능을 마음대로 정한 ② 버전을 직접 등록한다."""
     from app.core import registry
-    model = {"type": "residual_ecm", "coef": [[0.0] * 5] * 4, "residual_std_mv": [std_mv] * 4,
-             "ewma_lambda": 0.02, "threshold": 4.0}
-    return registry.register("residual", model, metrics={"val_rmse_mv_max": metrics_max})["version"]
+    model = {"type": "residual_xcell", "use_current": False, "coef": np.zeros((4, 4, 3)).tolist(),
+             "residual_std_mv": [[std_mv] * 4] * 4, "temp_std_c": None, "ewma_lambda": 0.02, "threshold": 4.0}
+    metrics = {"val_event_recall": recall, "val_false_alarms_per_h": false_alarms}
+    return registry.register("residual", model, metrics=metrics)["version"]
+
+
+def _package(client, name, version):
+    r = client.get(f"/models/{name}/{version}/package")
+    assert r.status_code == 200
+    assert hashlib.sha256(r.content).hexdigest() == r.headers["x-package-sha256"]
+    with zipfile.ZipFile(io.BytesIO(r.content)) as z:
+        files = {n: z.read(n) for n in z.namelist()}
+    for fname, sha in json.loads(files["manifest.json"])["files"].items():   # 엣지가 할 검증 1: 체크섬
+        assert hashlib.sha256(files[fname]).hexdigest() == sha
+    return r.content, files
 
 
 # ---- 기본 ----
@@ -51,8 +63,9 @@ def test_train_registers_new_version_with_metadata(client):
     m = client.get("/models/residual/v1").json()
     assert m["stage"] == "draft"
     assert len(m["metrics"]["val_rmse_mv"]) == 4
-    assert m["input_spec"]["sample_rate_hz"] == 10
-    assert m["data_range"]["pack_id"] == "pack-01" and m["data_range"]["n_samples"] > 0
+    assert m["metrics"]["val_event_recall"] is not None
+    assert m["input_spec"]["sample_period_s"] == 1.0 and m["input_spec"]["record"] == "normalized_sample_v1"
+    assert m["data_range"]["runs"] > 0
     assert set(m["files"]) == {"model.json", "test_vectors.json"}
 
 
@@ -85,9 +98,9 @@ def test_first_model_passes_gate_and_production_is_single(client):
 
 
 def test_gate_blocks_worse_model_unless_forced(client):
-    good = _register_fake(2.0)
+    good = _register_fake(0.9)
     client.post(f"/models/residual/{good}/promote")
-    worse = _register_fake(5.0)
+    worse = _register_fake(0.6)
     r = client.post(f"/models/residual/{worse}/promote")
     assert r.status_code == 409
     assert "낫지 않음" in r.json()["detail"]["gate"]["reasons"][0]
@@ -96,10 +109,13 @@ def test_gate_blocks_worse_model_unless_forced(client):
     assert forced["stage"] == "production" and forced["gate"]["forced"] is True
 
 
-def test_gate_blocks_model_over_absolute_limit(client):
-    bad = _register_fake(99.0)
+def test_gate_blocks_model_over_absolute_limit_or_constraint(client):
+    bad = _register_fake(0.1)
     decision = client.post(f"/models/residual/{bad}/evaluate").json()
     assert decision["passed"] is False and "절대 기준" in decision["reasons"][0]
+    noisy = _register_fake(0.95, false_alarms=5.0)            # 탐지는 잘하지만 오경보가 많다
+    decision = client.post(f"/models/residual/{noisy}/evaluate").json()
+    assert decision["passed"] is False and "val_false_alarms_per_h" in decision["reasons"][0]
 
 
 def test_auto_promote_after_training(client):
@@ -112,45 +128,63 @@ def test_auto_promote_after_training(client):
 
 def test_package_checksums_and_test_vectors_reproduce_on_edge_reference(client):
     _train(client)
-    r = client.get("/models/residual/v1/package")
-    assert r.status_code == 200
-    assert hashlib.sha256(r.content).hexdigest() == r.headers["x-package-sha256"]
-    with zipfile.ZipFile(io.BytesIO(r.content)) as z:
-        files = {name: z.read(name) for name in z.namelist()}
-    manifest = json.loads(files["manifest.json"])
-    for fname, sha in manifest["files"].items():                        # 엣지가 할 검증 1: 체크섬
-        assert hashlib.sha256(files[fname]).hexdigest() == sha
-
+    content, files = _package(client, "residual", "v1")
+    from app.edge_ref.ota_agent import as_step
     from app.edge_ref.residual import ResidualScorer                     # 엣지가 할 검증 2: 테스트 벡터
-    model = json.loads(files["model.json"])
     vectors = json.loads(files["test_vectors.json"])
-    scorer = ResidualScorer(model)
+    scorer = ResidualScorer(json.loads(files["model.json"]))
     for step in vectors["steps"]:
-        dv_hat, score, alarm = scorer.update(**step["input"])
-        assert np.allclose(dv_hat, step["expected"]["dv_hat"], atol=vectors["tolerance"])
-        assert np.allclose(score, step["expected"]["score"], atol=vectors["tolerance"])
-        assert alarm.astype(int).tolist() == step["expected"]["alarm"]
-    assert client.get("/models/residual/v1/package").content == r.content   # 같은 모델이면 같은 패키지
+        out = scorer.update(as_step(step["input"]))
+        assert np.allclose(out["score"], step["expected"]["score"], atol=vectors["tolerance"])
+        assert out["alarm"].astype(int).tolist() == step["expected"]["alarm"]
+    assert client.get("/models/residual/v1/package").content == content   # 같은 모델이면 같은 패키지
 
 
 # ---- 서버 AI ----
 
-def test_degradation_recovers_demo_cell_parameters(client):
-    r = client.post("/predict/degradation", json={"pack_id": "pack-01", "cell": 0})
+def test_degradation_recovers_demo_cell_capacitance(client):
+    r = client.post("/predict/degradation", json={"pack_id": "pack-01", "cell": 1})
     assert r.status_code == 200
-    points = [p for p in r.json()["points"] if p["capacitance_f"]]
+    body = r.json()
+    assert body["basis"] == "absolute"                            # 가짜 데이터에는 팩 전류가 있다
+    points = [p for p in body["points"] if p["capacitance_f"]]
     assert points, "추정된 구간이 없음"
-    cap = np.median([p["capacitance_f"] for p in points])
-    esr = np.median([p["esr_ohm"] for p in points])
-    assert 4.25 < cap < 5.75        # 가짜 데이터의 정전용량은 5F 근처
-    assert 0.02 < esr < 0.08        # 가짜 데이터의 내부저항은 0.05Ω 근처
+    assert 4.25 < np.median([p["capacitance_f"] for p in points]) < 5.75   # 가짜 데이터의 정전용량은 5F 근처
+    assert 0.9 < np.median([p["rel_capacitance"] for p in points]) < 1.1
     assert points[0]["soh_pct"] == 100.0
+    assert client.post("/predict/degradation", json={"cell": 0}).status_code == 422   # 셀 번호는 1~4
 
 
-def test_unimplemented_parts_return_501(client):
-    assert client.post("/train/classifier", json={}).status_code == 501
-    assert client.post("/train/anomaly", json={}).status_code == 501
-    assert client.post("/predict/anomaly", json={"pack_id": "pack-01", "cell": 0}).status_code == 501
+def test_anomaly_requires_production_model(client):
+    assert client.post("/predict/anomaly", json={"pack_id": "pack-01"}).status_code == 409
+
+
+# ---- ③ 고장 분류기, ⑥ 오토인코더 (PyTorch 필요) ----
+
+def test_classifier_trains_and_edge_reference_reproduces_test_vectors(client, tmp_path):
+    pytest.importorskip("torch")
+    job = _train(client, "classifier", auto_promote=True)
+    m = client.get(f"/models/classifier/{job['version']}").json()
+    assert m["metrics"]["val_macro_f1"] > 0.5
+    assert m["input_spec"]["classes"] == ["normal", "esr", "leak", "heat"]
+    _, files = _package(client, "classifier", job["version"])
+    vectors = json.loads(files["test_vectors.json"])
+    assert any(s["expected"] for s in vectors["steps"])
+    from app.edge_ref.ota_agent import OtaAgent
+    edge = OtaAgent(ClientHttp(client), "pack-01", tmp_path / "edge3", model_name="classifier")
+    assert edge.check_and_apply()["action"] == "applied"            # 테스트 벡터 검증을 거쳐 적용
+
+
+def test_anomaly_trains_and_returns_segments(client):
+    pytest.importorskip("torch")
+    job = _train(client, "anomaly", auto_promote=True)
+    assert job["promoted"] is True, job
+    m = client.get("/models/anomaly/production").json()
+    assert set(m["files"]) == {"model.json", "model.pt"}
+    body = client.post("/predict/anomaly", json={"pack_id": "pack-01"}).json()
+    assert body["threshold"] > 0 and body["runs"] > 0
+    for s in body["segments"]:
+        assert s["t_end"] >= s["t_start"] and 1 <= s["suspect_cell"] <= 4
 
 
 # ---- ⑤ 잔여 수명 ----
@@ -202,6 +236,7 @@ def test_feedback_and_edge_versions_roundtrip(client):
     fb = {"pack_id": "pack-01", "cell": 2, "ts": 1.0, "predicted": "leak", "corrected": "normal"}
     assert client.post("/feedback", json=fb).status_code == 201
     assert client.get("/feedback").json()[0]["corrected"] == "normal"
+    assert client.post("/feedback", json={**fb, "cell": 0}).status_code == 422   # 셀 번호는 1~4
 
     base = {"pack_id": "pack-01", "model": "residual", "ts": 1.0}
     client.post("/edge/versions", json={**base, "version": "v1", "status": "applied"})
@@ -234,7 +269,8 @@ def test_ota_agent_applies_rejects_and_rolls_back(client, tmp_path):
     class BuggyScorer(ResidualScorer):
         def __init__(self, model):
             super().__init__(model)
-            self.lam = 0.05   # 엣지 코드에 계수를 잘못 옮긴 상황
+            self.lam = 0.3    # 엣지 코드에 계수를 잘못 옮긴 상황
+            self.norm = np.sqrt(self.lam / (2 - self.lam))
 
     http = ClientHttp(client)
     edge = OtaAgent(http, "pack-01", tmp_path / "edge")
@@ -243,7 +279,8 @@ def test_ota_agent_applies_rejects_and_rolls_back(client, tmp_path):
     v1 = _train(client, auto_promote=True)["version"]
     assert edge.check_and_apply()["action"] == "applied" and edge.current_version == v1
     assert edge.check_and_apply()["action"] == "none"                 # 이미 최신
-    assert edge.load_scorer().update([2.0] * 4, 0.1, [0] * 4)[0].shape == (4,)
+    step = {"t": 0.0, "v": [1.0] * 4, "i": float("nan"), "temp": [25.0] * 4, "charge": False, "discharge": False}
+    assert edge.load_scorer().update(step)["score"].shape == (4,)
 
     v2 = _train(client, auto_promote=True)["version"]
     corrupted = edge.check_and_apply(simulate_corruption=True)
@@ -271,7 +308,7 @@ def test_monitoring_reports_no_drift_on_training_like_data(client):
 
 
 def test_monitoring_detects_drift_when_residuals_grow(client):
-    tiny = _register_fake(1.0, std_mv=0.01)   # 학습 때 잔차가 아주 작았던 척한다 → 지금 잔차가 상대적으로 큼
+    tiny = _register_fake(0.9, std_mv=0.01)   # 학습 때 잔차가 아주 작았던 척한다 → 지금 잔차가 상대적으로 큼
     client.post(f"/models/residual/{tiny}/promote")
     assert client.get("/monitoring/residual").json()["drift"] is True
 
@@ -284,7 +321,7 @@ def test_scheduler_trains_when_needed_and_idles_otherwise(client):
     second = client.post("/scheduler/tick").json()
     assert second["decision"]["retrain"] is False and second["job"] is None
 
-    fb = {"pack_id": "pack-01", "cell": 0, "ts": 1.0, "predicted": "r_up", "corrected": "normal"}
+    fb = {"pack_id": "pack-01", "cell": 1, "ts": 1.0, "predicted": "esr", "corrected": "normal"}
     for _ in range(3):                                        # 정정이 기준(3건)만큼 쌓이면 재학습
         client.post("/feedback", json=fb)
     third = client.post("/scheduler/tick").json()

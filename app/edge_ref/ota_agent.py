@@ -26,7 +26,19 @@ from pathlib import Path
 
 import numpy as np
 
+from app.edge_ref.classifier import FaultClassifier
 from app.edge_ref.residual import ResidualScorer
+
+RUNNERS = {"residual": ResidualScorer, "classifier": FaultClassifier}   # 모델 이름 → 엣지 추론 코드
+
+
+def as_step(inp: dict) -> dict:
+    """테스트 벡터 입력(JSON) → update()에 넣을 값. null은 NaN으로 바꾼다."""
+    def arr(x):
+        return np.array([np.nan if v is None else float(v) for v in x], dtype=float)
+    return {"t": float(inp["t"]), "v": arr(inp["v"]), "i": np.nan if inp.get("i") is None else float(inp["i"]),
+            "temp": arr(inp.get("temp") or [None] * len(inp["v"])),
+            "charge": bool(inp["charge"]), "discharge": bool(inp["discharge"])}
 
 
 class UrllibHttp:
@@ -61,12 +73,13 @@ def _flip_last_byte(data: bytes) -> bytes:
 
 
 class OtaAgent:
-    def __init__(self, http, pack_id: str, root, model_name: str = "residual", scorer_factory=ResidualScorer):
+    def __init__(self, http, pack_id: str, root, model_name: str = "residual", scorer_factory=None):
         self.http = http
         self.pack_id = pack_id
         self.model_name = model_name
         self.root = Path(root)
-        self.scorer_factory = scorer_factory   # 엣지의 실제 추론 코드. 테스트 벡터로 이걸 검증한다
+        # 엣지의 실제 추론 코드. 테스트 벡터로 이걸 검증한다 (② ResidualScorer, ③ FaultClassifier)
+        self.scorer_factory = scorer_factory or RUNNERS[model_name]
 
     @property
     def current_version(self) -> str | None:
@@ -108,13 +121,19 @@ class OtaAgent:
         return True, "체크섬과 테스트 벡터 통과", files
 
     def _run_test_vectors(self, model: dict, vectors: dict) -> tuple[bool, str]:
-        scorer = self.scorer_factory(model)
+        runner = self.scorer_factory(model)
         tol = vectors["tolerance"]
         for i, step in enumerate(vectors["steps"]):
-            dv_hat, score, _ = scorer.update(**step["input"])
+            out = runner.update(as_step(step["input"]))
             expected = step["expected"]
-            if not (np.allclose(dv_hat, expected["dv_hat"], atol=tol) and np.allclose(score, expected["score"], atol=tol)):
-                return False, f"테스트 벡터 {i}번째에서 출력 불일치 (학습-서빙 불일치)"
+            if expected is None:          # 아직 출력이 없어야 하는 줄 (③은 창이 찰 때까지 None)
+                if out is not None:
+                    return False, f"테스트 벡터 {i}번째에서 출력 불일치 (학습-서빙 불일치)"
+                continue
+            for key, want in expected.items():
+                got = None if out is None else out.get(key)
+                if got is None or not np.allclose(np.asarray(got, float), np.asarray(want, float), atol=tol):
+                    return False, f"테스트 벡터 {i}번째에서 출력 불일치 (학습-서빙 불일치)"
         return True, ""
 
     def _install(self, files: dict):

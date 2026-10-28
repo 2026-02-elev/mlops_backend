@@ -11,6 +11,8 @@ import tempfile
 import time
 import urllib.request
 
+import numpy as np
+
 from app.edge_ref.ota_agent import OtaAgent, UrllibHttp
 from app.edge_ref.residual import ResidualScorer
 
@@ -23,7 +25,8 @@ class BuggyScorer(ResidualScorer):
 
     def __init__(self, model):
         super().__init__(model)
-        self.lam = 0.05
+        self.lam = 0.3
+        self.norm = np.sqrt(self.lam / (2 - self.lam))
 
 
 def title(n, text):

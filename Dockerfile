@@ -5,10 +5,12 @@ FROM python:3.12-slim
 WORKDIR /srv
 
 # 3. 의존성을 먼저 설치한다. 코드만 바뀌면 이 단계는 캐시를 재사용해서 빌드가 빨라진다.
+#    ③⑥ 재학습용 PyTorch는 CPU 버전을 설치한다 (서버는 GPU가 없다).
 #    개발 이미지(DEV=true)에서만 테스트 도구를 추가로 설치한다
 ARG DEV=false
-COPY requirements.txt requirements-dev.txt ./
+COPY requirements.txt requirements-dev.txt requirements-train.txt ./
 RUN pip install --no-cache-dir -r requirements.txt \
+    && pip install --no-cache-dir -r requirements-train.txt --extra-index-url https://download.pytorch.org/whl/cpu \
     && if [ "$DEV" = "true" ]; then pip install --no-cache-dir -r requirements-dev.txt; fi
 
 # 4. 코드 복사

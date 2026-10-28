@@ -8,6 +8,7 @@ CellGuard 서버의 MLOps 컨테이너. 학습·재학습, 모델 저장소, 배
 | 문서 | 내용 |
 | --- | --- |
 | [docs/GUIDE.md](docs/GUIDE.md) | 핵심 개념, 학습부터 엣지 적용까지의 흐름, 모델별 설명. **처음이면 여기부터** |
+| [docs/AI_MODELS.md](docs/AI_MODELS.md) | AI 모델 ①~⑥ 설계, 합성 학습 데이터 만들기, RTX 3090 PC에서 학습하기 |
 | [docs/API.md](docs/API.md) | 엔드포인트와 요청·응답 형식 (코드에서 자동 생성) |
 | [docs/openapi.json](docs/openapi.json) | 같은 명세를 도구(Swagger, Postman 등)로 불러올 수 있는 파일 |
 | [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) | 자주 겪는 오류와 해결 |
@@ -35,17 +36,25 @@ app/
 │   ├── monitoring.py     잔차 드리프트, 이상 판정률
 │   ├── scheduler.py      자동 재학습 (확인 → 학습 → 게이트 → 승격)
 │   ├── store.py          임시 저장소 (DB 대신 파일)
-│   └── data_client.py    학습 데이터 가져오기 (지금은 가짜, 나중에 Gateway → 시계열 DB)
+│   ├── telemetry.py      텔레메트리 표준 형식 (normalized_sample_v1 → run). 모든 모델이 이것만 읽는다
+│   ├── data_client.py    학습 데이터 가져오기 (demo / 합성·수집기 파일 / 나중에 Gateway)
+│   └── demo_data.py      테스트·시연용 작은 가짜 데이터
 ├── pipelines/
-│   ├── residual.py       ② 잔차 모델 학습 + 테스트 벡터 생성
-│   ├── degradation.py    ④ 정전용량·내부저항 추정
-│   └── rul.py            ⑤ 잔여 수명 (가우시안 프로세스, Ren SCs 데이터)
+│   ├── residual.py       ② 잔차 + EWMA 학습·평가 + 테스트 벡터
+│   ├── classifier.py     ③ 고장 분류기 학습 (PyTorch) + 테스트 벡터
+│   ├── anomaly.py        ⑥ 오토인코더 학습·의심 구간 찾기 (PyTorch)
+│   ├── degradation.py    ④ 정전용량·내부저항 추정 (전류 없으면 셀 간 상대값)
+│   ├── rul.py            ⑤ 잔여 수명 (가우시안 프로세스, Ren SCs 데이터)
+│   └── events.py         고장 이벤트 단위 평가 (탐지율, 지연, 오경보, ① TRIP 비교)
 └── edge_ref/             엣지 담당에게 넘길 기준 구현 (numpy와 표준 라이브러리만)
     ├── residual.py       엣지가 ②를 실행하는 방식
+    ├── classifier.py     엣지가 ③을 실행하는 방식
     └── ota_agent.py      엣지 OTA 에이전트 (확인 → 받기 → 검증 → 적용 → 보고 → 되돌림)
 scripts/
 ├── demo_ota.py           배포 전 과정 시연
-└── export_api.py         API 명세 문서 생성
+├── export_api.py         API 명세 문서 생성
+├── make_synthetic_config.py  AI 학습용 합성 시나리오 설정 (팀 생성기 cg-sim 입력)
+└── train_all.py          ②③⑥ 학습 + ④ 평가 + 보고서 (GPU PC 오프라인용)
 docs/                     가이드, 문제 해결, API 명세 (API.md·openapi.json은 export_api.py가 생성)
 tests/test_api.py         전체 흐름 테스트
 .github/workflows/        깃허브에 올리면 자동 테스트
@@ -60,12 +69,14 @@ tests/test_api.py         전체 흐름 테스트
 | 게이트 판정만 해보기 | `POST /models/{name}/{version}/evaluate` | 동작 |
 | 운영 승격 | `POST /models/{name}/{version}/promote` | 동작. 게이트 탈락이면 409, `?force=true`로 강제 가능(기록됨) |
 | OTA 패키지 | `GET /models/{name}/{version}/package` | 동작. 파일별 체크섬 + 테스트 벡터 포함 |
-| ② 학습 | `POST /train/residual` | 동작 (가짜 데이터) |
+| ② 학습 | `POST /train/residual` | 동작. 고장 탐지율·오경보·① TRIP 비교까지 평가 |
+| ③ 학습 | `POST /train/classifier` | 동작 (PyTorch). OTA 패키지에 테스트 벡터 포함 |
+| ⑥ 학습 | `POST /train/anomaly` | 동작 (PyTorch, 서버 전용) |
 | ⑤ 학습 | `POST /train/rul` | 코드 완료. Ren 데이터가 오면 동작. `"dataset": "synthetic"`으로 코드 확인 가능 |
 | 학습 작업 | `GET /train/jobs`, `/train/jobs/{id}` | 동작 |
-| ④ 열화 추세 | `POST /predict/degradation` | 동작 |
+| ④ 열화 추세 | `POST /predict/degradation` | 동작 (전류 없으면 셀 간 상대 정전용량) |
 | ⑤ 잔여 수명 예측 | `POST /predict/rul` | 동작 (운영 중인 ⑤ 모델 필요) |
-| ③ 분류기, ⑥ 오토인코더 | | 501 (리그 데이터 필요) |
+| ⑥ 의심 구간 | `POST /predict/anomaly` | 동작 (운영 중인 ⑥ 모델 필요) |
 | 라벨 정정 | `POST`, `GET /feedback` | 동작 (임시 파일 저장소) |
 | 엣지 버전 보고 | `POST`, `GET /edge/versions` | 동작 (임시 파일 저장소) |
 | 모니터링 | `GET /monitoring/residual` | 동작 |
@@ -153,7 +164,10 @@ curl localhost:8000/models/residual/production          # 운영 버전
 curl -OJ localhost:8000/models/residual/v1/package      # OTA 패키지
 curl localhost:8000/monitoring/residual                 # 드리프트 확인
 curl -X POST localhost:8000/scheduler/tick              # 자동 재학습 한 번 실행
-curl -X POST localhost:8000/predict/degradation -H "Content-Type: application/json" -d '{"cell": 0}'
+curl -X POST localhost:8000/predict/degradation -H "Content-Type: application/json" -d '{"cell": 1}'
+curl -X POST localhost:8000/train/classifier -H "Content-Type: application/json" -d '{"auto_promote": true}'
+curl -X POST localhost:8000/train/anomaly -H "Content-Type: application/json" -d '{"auto_promote": true}'
+curl -X POST localhost:8000/predict/anomaly -H "Content-Type: application/json" -d '{}'
 curl -X POST localhost:8000/train/rul -H "Content-Type: application/json" -d '{"dataset": "synthetic", "auto_promote": true}'
 ```
 
@@ -163,7 +177,8 @@ curl -X POST localhost:8000/train/rul -H "Content-Type: application/json" -d '{"
 | --- | --- | --- |
 | `MODEL_DIR` | `/srv/models` | 모델 저장소 (볼륨 `mlops_models`) |
 | `DATA_DIR` | `/srv/data` | 작업 기록, 피드백, 엣지 보고, Ren 데이터 (볼륨 `mlops_data`) |
-| `DATA_SOURCE` | `demo` | ② 학습·④ 추정 데이터 출처. 시계열 DB가 연결되면 바꾼다 |
+| `DATA_SOURCE` | `demo` | 학습·추정 데이터 출처. `demo`(작은 가짜) / `files`(합성 생성기·수집기 파일) / Gateway(예정) |
+| `TELEMETRY_DIR` | `{DATA_DIR}/telemetry` | `DATA_SOURCE=files`일 때 읽을 normalized_sample_v1 데이터 위치 |
 | `GATEWAY_URL` | (빈 값) | API Gateway 주소 [미정] |
 | `RETRAIN_INTERVAL_MIN` | `0` | 자동 재학습 확인 주기(분). 0이면 끔 |
 | `FEEDBACK_RETRAIN_THRESHOLD` | `20` | 라벨 정정이 이만큼 쌓이면 재학습 |
@@ -172,16 +187,18 @@ curl -X POST localhost:8000/train/rul -H "Content-Type: application/json" -d '{"
 
 | 지금 | 나중에 | 바꿀 파일 |
 | --- | --- | --- |
-| 가짜 학습 데이터 (`DATA_SOURCE=demo`) | Gateway → 시계열 DB 조회 | `core/data_client.py` |
+| 가짜·합성 학습 데이터 (`DATA_SOURCE=demo`, `files`) | Gateway → 시계열 DB 조회, 리그 실측 | `core/data_client.py` |
 | 피드백·엣지 보고·작업 기록을 파일에 저장 | DB | `core/store.py`, `core/jobs.py` |
 | 판정 임계값, 게이트 기준, ⑤ 수명 끝 기준 | 리그·Ren 데이터로 결정 | `pipelines/residual.py`, `core/gate.py`, `pipelines/rul.py` |
 | OTA는 pull 방식 기준 구현까지 | pull / push 방식 결정 후 전달 | Gateway·엣지 담당과 협의 |
 
 ## 다음 할 일
 
+- [ ] RTX 3090 PC에서 합성 run 400개로 ②③⑥ 학습·평가 (`docs/AI_MODELS.md`)
+- [ ] 리그 정상·고장 주입 데이터가 나오면 ②③⑥ 재학습·최종 검증
+- [ ] 하드웨어 담당과 확인: INA219 구매, 온도 센서 수정, 부하 중 셀 전압 측정 (SAD 10.4)
 - [ ] Ren 데이터 받기 → 사이클별 표 변환기 → ⑤ 실제 학습, ④ 방법 검증
-- [ ] 엣지 담당에게 `edge_ref/`와 테스트 벡터 형식 공유
+- [ ] 엣지 담당에게 `edge_ref/`(②③ 추론, OTA 에이전트)와 테스트 벡터 형식 공유
 - [ ] Gateway 담당에게 `docs/API.md`, `docs/openapi.json` 공유
 - [ ] Gateway·시계열 DB·DB가 정해지면 임시 구현 교체
 - [ ] 서버 컨테이너 전체를 한 번에 띄우는 통합 compose를 어느 레포에 둘지 팀과 정하기
-- [ ] ③ 분류기, ⑥ 오토인코더 (리그 데이터)

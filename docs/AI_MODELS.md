@@ -1,0 +1,136 @@
+# AI 모델 ①~⑥
+
+아키텍처 명세서(SAD v0.1) 4.3 AI 모델 배치를 구현한 내용이다. 처음이면 [GUIDE](GUIDE.md)의 MLOps 개념부터 본다.
+
+| 모델 | 위치 | 이 레포에서 | 학습 데이터 |
+| --- | --- | --- | --- |
+| ① 고정 임계값 | 엣지 Nano 펌웨어 | 만들지 않음. 펌웨어(`arudino-firmware`) 몫이고 AI가 바꿀 수 없다 (ADR-006). ②③⑥ 평가 때 비교 기준(TRIP)으로만 쓴다 | — |
+| ② 잔차 + EWMA | 엣지 Pi Zero W | `pipelines/residual.py` 학습, `edge_ref/residual.py` 추론 | 정상 run (라벨 불필요) |
+| ③ 고장 분류기 | 엣지 Pi Zero W | `pipelines/classifier.py` 학습(PyTorch), `edge_ref/classifier.py` 추론(numpy) | 라벨 있는 run |
+| ④ 열화 추세 | 서버 | `pipelines/degradation.py` 추정 (학습 없음) | — |
+| ⑤ 잔여 수명 | 서버 | `pipelines/rul.py` (가우시안 프로세스) | Ren SCs (대기 중) |
+| ⑥ 오토인코더 | 서버 | `pipelines/anomaly.py` (PyTorch) | 정상 run |
+
+## 입력 데이터
+
+모든 모델이 팀 공통 텔레메트리 형식 `normalized_sample_v1` 하나만 읽는다 (`core/telemetry.py`).
+수집기(`data-collector`, 실측)와 합성 생성기(`data-generator`)가 같은 형식을 쓰므로, 지금 합성 데이터로 만든 코드가 실측 데이터에도 그대로 돈다.
+
+- 1초에 한 줄, 셀 번호 1~4
+- 측정 못 한 값은 null + 품질 표시 → NaN으로 읽고 0으로 채우지 않는다
+- 합성 데이터의 정답(`truth.jsonl`)은 **라벨로만** 쓰고 입력에는 쓰지 않는다
+- train/val/test는 run 단위로 나눈다 (`run_id` 해시, 70/15/15). 같은 run이 학습과 평가에 섞이지 않는다
+
+지금 하드웨어 상황을 그대로 반영했다.
+
+| 상황 | 대응 |
+| --- | --- |
+| INA219 미구매 → 팩 전류 null | ②③은 기본적으로 전류를 안 쓴다 (`use_current=false`). ④는 전류 없이 상대 정전용량을 낸다 |
+| 밸런싱 회로·부하 PWM 없음 | 입력에서 뺐다. 운전 상태는 충·방전 명령으로 판단 |
+| 온도가 상온에서 포화 (null) | 온도는 유효할 때만 쓴다. 과열 판정은 온도 센서 수정이 전제 |
+| 내부저항은 전류가 흐를 때만 보임 | 충·방전 중 측정과 상태 전환 순간의 점프로 본다 |
+
+## 모델별 설계
+
+### ② 잔차 + EWMA — 셀 간 비교
+
+직렬이라 네 셀에 같은 전류가 흐른다. 그래서 셀 k의 전압 변화는 다른 셀들의 평균 변화로 거의 설명되고, 전류를 몰라도 된다.
+
+```math
+\Delta V_k = a \cdot \overline{\Delta V}_{\text{others}} + c \cdot V_{k,\text{prev}} + e \quad (+\; b \cdot I + d \cdot \Delta I)
+```
+
+- 계수는 운전 상태(휴지·충전·방전·전환)마다 따로 맞춘다 (ADR-006 "운전 상태별 정상 모델")
+- 잔차를 상태별 표준편차로 나눈 z를 EWMA로 쌓아 점수를 만든다. 온도가 유효하면 (셀 - 다른 셀) 온도 점수도 같이 본다
+- EWMA는 두 개다. 빠른 것(λ 0.01~0.1)은 내부저항 삽입 같은 급변을, 느린 것(λ_slow 0.005, 시정수 약 200초)은 누설처럼 천천히 쌓이는 편차를 본다
+- λ와 임계값은 데이터로 고른다: 임계값 = max(4, 정상 val run 최대 점수 × 1.2), 그중 val 고장 탐지율이 가장 높은 조합
+- 셀마다 정전용량이 조금씩 달라서, 그 팩의 정상 데이터로 맞춰야 한다. 리그를 바꾸면 그 리그의 정상 데이터로 다시 학습한다
+- 평가: 고장 이벤트 탐지율·지연, 정상 run 오경보율, 같은 이벤트에서 ① TRIP이 잡았는지
+
+### ③ 고장 분류기 — 60초 창, 셀별 특징 17개
+
+특징은 모두 "그 셀 - 다른 셀" 기준이라 셀 1~4가 같은 가중치를 쓴다 (`edge_ref/classifier.py`의 `FEATURES`).
+
+| 고장 | 주로 보는 특징 |
+| --- | --- |
+| 내부저항 증가 | 충·방전 중 (셀 - 다른 셀) 전압 차이, 전환 순간 점프, ② z의 최소·최대 |
+| 누설 | 휴지 중 (셀 - 다른 셀) 전압 기울기, z 평균 |
+| 과열 | 다른 셀 대비 온도, 창 안 온도 상승 |
+
+- 모델: 특징 17 → 은닉 32 (ReLU) → 4 클래스. PyTorch로 학습하고 가중치를 JSON 배열로 내보내 엣지는 numpy로 순전파만 한다 (ADR-011)
+- 분류기 패키지 안에 z 계산용 ② 계수가 같이 들어 있어서, ②가 새 버전이 돼도 ③은 그대로 동작한다
+- 클래스 불균형은 손실 가중치로, 과적합은 val 매크로 F1 조기 종료로 막는다
+- 결과는 진단 정보다. ②의 위험 판단을 취소하지 못한다 (ADR-006)
+
+### ④ 열화 추세 — 전류 없이 상대 정전용량
+
+한 충·방전 구간 동안 네 셀에 같은 전하가 들어가므로 `C_k / 평균 C = 평균 ΔV / ΔV_k`.
+팩 전류가 있으면 `C = ∫I dt / ΔV`로 절대값도 낸다. 합성 데이터에서는 실제 정전용량(manifest 파라미터)과 비교해 오차를 잰다.
+
+### ⑥ 오토인코더 — 서버, 정상 패턴 복원
+
+60초 창(셀별 상대 전압 변화, 팩 전압 변화, 충·방전 명령, 상대 온도)을 128 → 32 → 128로 압축했다 복원한다.
+정상 val 창 오차의 99.5 백분위 × 1.1을 넘는 구간을 검토용 의심 구간으로 낸다 (`POST /predict/anomaly`).
+라벨 없이 학습하므로 학습하지 않은 유형의 이상도 잡을 수 있다. 합성 라벨로 AUROC와 종류별 탐지율을 같이 잰다.
+
+### ⑤ 잔여 수명
+
+Ren SCs 데이터를 기다리는 중이다 (`docs/GUIDE.md` ⑤ 참고).
+
+## 학습 데이터 만들기 (합성)
+
+팀 생성기의 예제 설정은 기능 확인용이라 run이 27개뿐이다. `scripts/make_synthetic_config.py`가 같은 회로 파라미터로 무작위 run을 많이 만든다.
+
+- 정상 40% / 내부저항 증가 20% / 누설 20% / 과열 20%
+- 고장 셀·시작 시각·지속 시간·초기 전압·충방전 길이를 run마다 무작위
+- 셀 정전용량은 셀마다 조금씩 다르게 고정 (실제 리그처럼 팩 하나). `--vary-cells`면 run마다 새로 뽑는다 (팩이 매번 바뀌는 더 어려운 조건)
+- `--sensor revised`(기본): 가상으로 고친 온도 회로라 과열 포함. `--sensor as_built`: 지금 회로 그대로라 과열 제외
+
+## RTX 3090 PC에서 학습하기
+
+```bash
+# 1. 코드 받기
+git clone https://github.com/2026-02-elev/mlops_backend.git
+git clone https://github.com/2026-02-elev/data-generator.git
+cd mlops_backend
+
+# 2. 환경 (conda 예시). PyTorch는 pytorch.org에서 CUDA 버전 설치 명령을 확인한다
+conda create -n cellguard python=3.12 -y
+conda activate cellguard
+pip install -r requirements.txt -r requirements-dev.txt pyyaml
+pip install torch --index-url https://download.pytorch.org/whl/cu<버전>   # 드라이버에 맞는 CUDA 버전을 pytorch.org에서 확인
+pip install -e ../data-generator
+
+# 3. 합성 데이터 만들기 (run 400개, 약 10~15분)
+python scripts/make_synthetic_config.py --base ../data-generator/examples/example_scenarios.yaml --out synth_ml.synth.yaml --runs 400
+cg-sim validate-config --config synth_ml.synth.yaml
+cg-sim generate --config synth_ml.synth.yaml --out data/telemetry/synth_ml --no-emit-uart
+
+# 4. 학습·평가 → reports/<시각>/report.md
+python -m scripts.train_all --data data/telemetry/synth_ml
+
+# 5. (선택) 모델 저장소에 등록하고 게이트를 통과하면 운영 승격
+MODEL_DIR=models python -m scripts.train_all --data data/telemetry/synth_ml --register --promote
+```
+
+`--use-current`를 붙이면 ②③이 팩 전류를 입력으로 쓴다 (INA219를 사게 되면 비교용).
+③과 ⑥은 GPU가 있으면 자동으로 GPU에서 학습한다. 모델이 작아서 CPU로도 몇 분이면 끝난다.
+
+## 서버 API
+
+| 경로 | 내용 |
+| --- | --- |
+| `POST /train/residual`, `/train/classifier`, `/train/anomaly` | 학습 (본문 `{"use_current": false, "auto_promote": true}`) |
+| `GET /models/{name}/{version}/package` | ②③ OTA 패키지 (테스트 벡터 포함) |
+| `POST /predict/degradation` | ④ (본문 `{"cell": 1}`) |
+| `POST /predict/anomaly` | ⑥ 의심 구간 목록 |
+| `POST /predict/rul` | ⑤ |
+
+서버의 학습 데이터는 `DATA_SOURCE=files`, `TELEMETRY_DIR=<합성 데이터 경로>`로 정한다. 기본 `demo`는 테스트용 작은 가짜 데이터다.
+
+## 한계
+
+- 합성 데이터 결과는 실측이 아니다. 방법과 파이프라인 확인용이고, 최종 판단은 리그 데이터로 한다 (ADR-008)
+- 과열은 온도 센서 수정, 전류를 쓰는 변형은 INA219 확보가 전제다
+- 지금 시운전 펌웨어(0.1.6)는 MOSFET을 끈 뒤에만 측정해서 내부저항 증가가 보이지 않을 수 있다. 정규 펌웨어의 부하 중 측정 여부를 하드웨어 담당과 확인해야 한다 (SAD 10.4)
+- 게이트 기준값(탐지율 0.5, 오경보 시간당 1회, F1 0.5, AUROC 0.6)은 자리값이다

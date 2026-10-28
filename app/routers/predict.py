@@ -4,9 +4,10 @@ from datetime import datetime, timezone
 from fastapi import APIRouter, HTTPException
 
 from app.core import data_client, registry, store
+from app.pipelines import anomaly as anomaly_pipeline
 from app.pipelines import degradation as degradation_pipeline
 from app.pipelines import rul as rul_pipeline
-from app.schemas import CellQuery, RulRequest
+from app.schemas import CellQuery, PackQuery, RulRequest
 
 router = APIRouter(prefix="/predict", tags=["서버 AI"])
 
@@ -16,14 +17,11 @@ def _now():
 
 
 @router.post("/degradation")
-def degradation(req: CellQuery, window_s: float = 120.0):
-    """④ 열화 추세: 구간별 정전용량·내부저항 추정값과 첫 구간 대비 변화율(%)."""
-    d = data_client.load_telemetry(req.pack_id, req.start, req.end)
-    if req.cell >= d["cell_v"].shape[1]:
-        raise HTTPException(422, f"셀 번호 {req.cell}이 범위를 벗어남")
-    result = degradation_pipeline.trend(degradation_pipeline.estimate(d, window_s), req.cell)
-    record = {"pack_id": req.pack_id, "cell": req.cell, "window_s": window_s, "source": d.get("source", ""),
-              "estimated_at": _now(), **result}
+def degradation(req: CellQuery):
+    """④ 열화 추세: 충전·방전 구간별 정전용량·내부저항 추정. 팩 전류가 없으면 팩 평균 대비 상대값."""
+    runs = data_client.load_runs(req.pack_id, req.start, req.end)
+    result = degradation_pipeline.trend(degradation_pipeline.estimate_runs(runs), req.cell)
+    record = {"pack_id": req.pack_id, "source": sorted({r["source"] for r in runs}), "estimated_at": _now(), **result}
     store.append("degradation", {k: v for k, v in record.items() if k != "points"})
     return record
 
@@ -45,7 +43,18 @@ def rul(req: RulRequest):
     return record
 
 
-@router.post("/anomaly", responses={501: {"description": "미구현"}})
-def anomaly(req: CellQuery):
-    """⑥ 오토인코더: 재구성 오차와 검토용 의심 구간 목록."""
-    raise HTTPException(501, "⑥ 오토인코더는 아직 구현되지 않음 (리그 정상 데이터 필요)")
+@router.post("/anomaly", responses={409: {"description": "운영 중인 ⑥ 모델이 없음"}})
+def anomaly(req: PackQuery):
+    """⑥ 오토인코더: 정상 패턴으로 복원되지 않는 구간을 검토용 의심 구간으로 낸다 (시작·끝·최대 오차·의심 셀)."""
+    production = registry.production("anomaly")
+    if production is None:
+        raise HTTPException(409, "운영 중인 ⑥ 오토인코더가 없음. /train/anomaly로 학습하고 승격해야 함")
+    version = production["version"]
+    det = anomaly_pipeline.Detector(registry.load_model("anomaly", version),
+                                    registry.read_file("anomaly", version, "model.pt"))
+    runs = data_client.load_runs(req.pack_id, req.start, req.end)
+    segments = [s for run in runs for s in det.segments(run)]
+    record = {"pack_id": req.pack_id, "model_version": version, "threshold": det.cfg["threshold"],
+              "runs": len(runs), "segments": segments, "predicted_at": _now()}
+    store.append("anomaly", {k: v for k, v in record.items() if k != "segments"} | {"n_segments": len(segments)})
+    return record

@@ -1,0 +1,145 @@
+"""AI 모델 한 번에 학습·평가 (RTX 3090 PC 등 오프라인용). 서버 API 없이 바로 돈다.
+
+    python -m scripts.train_all --data data/telemetry/synth_ml --out reports
+    python -m scripts.train_all --data ... --register --promote      # MODEL_DIR 저장소에 등록, 게이트 통과 시 운영 승격
+
+하는 일
+    ② 잔차 + EWMA 학습, 고장 종류별 탐지율·지연, 오경보율. 같은 이벤트에서 ① 고정 임계값(TRIP) 탐지율도 같이
+    ③ 고장 분류기 학습 (PyTorch, GPU 있으면 GPU), 창 단위 F1·혼동행렬, 이벤트 단위 정확도
+    ⑥ 오토인코더 학습 (PyTorch), AUROC·오경보율·고장 종류별 탐지율
+    ④ 열화 추정 정확도 (합성 데이터의 실제 정전용량과 비교)
+    결과는 reports/<시각>/report.md, report.json
+"""
+import argparse
+import json
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+
+from app.core import gate, registry, telemetry
+from app.core.telemetry import CLASS_KO, CLASSES
+from app.pipelines import anomaly, classifier, degradation, residual
+
+
+def _fmt(x, pct=False):
+    if x is None:
+        return "-"
+    return f"{100 * x:.1f}%" if pct else (f"{x:.3f}" if isinstance(x, float) else str(x))
+
+
+def report_md(info: dict) -> str:
+    L = [f"# CellGuard AI 학습 결과 ({info['created_at']})", ""]
+    d = info["data"]
+    L += [f"- 데이터: `{info['data_path']}` — run {d['runs']}개, 샘플 {d['samples']}개, 출처 {', '.join(d['sources'])}",
+          f"- 분할(run 단위): {d['by_split']}",
+          f"- 고장 샘플 수: {d['fault_samples']}",
+          f"- 팩 전류 입력: {'사용' if info['use_current'] else '사용 안 함 (INA219 미확보 기준)'}", ""]
+    if "synthetic" in d["sources"]:
+        L += ["> 합성 데이터 결과다. 실측이 아니므로 성능으로 소개하지 않고, 방법과 파이프라인 확인용으로 쓴다.", ""]
+    r = info["residual"]["metrics"]
+    t = r["test"]
+    L += ["## ② 잔차 + EWMA (① 고정 임계값과 비교)", "",
+          f"선택된 λ = {info['residual']['model']['ewma_lambda']}, 느린 λ = {info['residual']['model']['ewma_lambda_slow']}, "
+          f"임계값 = {info['residual']['model']['threshold']}, "
+          f"test 정상 run 오경보 = 시간당 {t['false_alarms_per_h']}회", "",
+          "| 고장 | 이벤트 | ② 탐지율 | ② 평균 지연(초) | ① TRIP 탐지율 |", "| --- | --- | --- | --- | --- |"]
+    for c in CLASSES[1:]:
+        a, b = t["residual"][c], t["baseline_trip"][c]
+        delay = "-" if a["mean_delay_s"] is None else f"{a['mean_delay_s']:.1f}"
+        L.append(f"| {CLASS_KO[c]} | {a['events']} | {_fmt(a['recall'], True)} | {delay} | {_fmt(b['recall'], True)} |")
+    L += ["", f"λ 선택 과정: {r['calibration']}", ""]
+    if "classifier" in info:
+        c = info["classifier"]["metrics"]
+        L += ["## ③ 고장 분류기", "",
+              f"test 매크로 F1 = {_fmt(c['test']['macro_f1'] if c['test'] else None)}, "
+              f"정확도 = {_fmt(c['test']['accuracy'] if c['test'] else None)}, 학습 {c['train_info']}", "",
+              "| 클래스 | 창 수 | 재현율 | 정밀도 | 이벤트 정확도 |", "| --- | --- | --- | --- | --- |"]
+        for k in CLASSES:
+            pc = c["test"]["per_class"][k] if c["test"] else {}
+            ev = c["test_events"].get(k, {}) if k != "normal" else {}
+            L.append(f"| {CLASS_KO[k]} | {pc.get('support', '-')} | {_fmt(pc.get('recall'), True)} | "
+                     f"{_fmt(pc.get('precision'), True)} | {_fmt(ev.get('accuracy'), True) if ev else '-'} |")
+        if c["test"]:
+            L += ["", "혼동행렬 (행 = 정답, 열 = 예측, 순서 " + " / ".join(CLASS_KO[k] for k in CLASSES) + ")", "", "```"]
+            L += ["  ".join(f"{v:6d}" for v in row) for row in c["test"]["confusion"]]
+            L += ["```"]
+        L.append("")
+    if "anomaly" in info:
+        a = info["anomaly"]["metrics"]
+        te = a["test"] or {}
+        L += ["## ⑥ 오토인코더", "",
+              f"임계값 = {a['threshold']}, test AUROC = {_fmt(te.get('auroc'))}, "
+              f"정상 창 오경보율 = {_fmt(te.get('false_positive_rate'), True)}, 학습 {a['train_info']}", "",
+              "| 고장 | 창 탐지율 |", "| --- | --- |"]
+        for k in CLASSES[1:]:
+            L.append(f"| {CLASS_KO[k]} | {_fmt(te.get('recall_' + k), True)} |")
+        L.append("")
+    g = info["degradation"]
+    L += ["## ④ 열화 추정", "",
+          f"구간×셀 {g['segments_x_cells']}개, 상대 정전용량 평균 절대 오차 = {_fmt(g['rel_capacitance_mae'])}, "
+          f"절대 정전용량 평균 오차 = {g['abs_capacitance_mape_pct'] if g['abs_capacitance_mape_pct'] is not None else '-'}%", ""]
+    if info.get("registered"):
+        L += ["## 저장소 등록", ""] + [f"- {k}: {v}" for k, v in info["registered"].items()] + [""]
+    return "\n".join(L)
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--data", required=True, help="normalized_sample_v1 run 폴더들이 있는 경로 (cg-sim generate 출력)")
+    ap.add_argument("--out", default="reports")
+    ap.add_argument("--use-current", action="store_true", help="②③에 팩 전류 입력 사용 (INA219 있는 경우)")
+    ap.add_argument("--skip", default="", help="건너뛸 모델 (예: classifier,anomaly)")
+    ap.add_argument("--register", action="store_true", help="MODEL_DIR 저장소에 새 버전으로 등록")
+    ap.add_argument("--promote", action="store_true", help="등록 후 게이트를 통과하면 운영으로 승격")
+    a = ap.parse_args()
+    skip = set(filter(None, a.skip.split(",")))
+
+    t0 = time.time()
+    runs = telemetry.load_runs(Path(a.data))
+    if not runs:
+        raise SystemExit(f"{a.data}에 run이 없음")
+    info = {"created_at": datetime.now(timezone.utc).isoformat(timespec="seconds"), "data_path": a.data,
+            "use_current": a.use_current, "data": telemetry.summary(runs)}
+    print(f"데이터 {info['data']} ({time.time() - t0:.0f}s)")
+
+    t0 = time.time()
+    info["residual"] = residual.train_on(runs, use_current=a.use_current)
+    print(f"② 완료 ({time.time() - t0:.0f}s) val 탐지율 {info['residual']['metrics']['val_event_recall']}")
+    if "classifier" not in skip:
+        t0 = time.time()
+        info["classifier"] = classifier.train_on(runs, residual_model=info["residual"]["model"],
+                                                 use_current=a.use_current, log=print)
+        print(f"③ 완료 ({time.time() - t0:.0f}s) val F1 {info['classifier']['metrics']['val_macro_f1']}")
+    if "anomaly" not in skip:
+        t0 = time.time()
+        info["anomaly"] = anomaly.train_on(runs, log=print)
+        print(f"⑥ 완료 ({time.time() - t0:.0f}s) val AUROC {info['anomaly']['metrics']['val_auroc']}")
+    info["degradation"] = degradation.evaluate(runs)
+
+    if a.register:
+        info["registered"] = {}
+        for name in ("residual", "classifier", "anomaly"):
+            if name not in info:
+                continue
+            res = info[name]
+            m = registry.register(name, res["model"], res["metrics"], res["input_spec"], res["data_range"],
+                                  res.get("extra_files"))
+            decision = gate.evaluate(name, m["version"])
+            promoted = False
+            if a.promote and decision["passed"]:
+                registry.promote(name, m["version"])
+                promoted = True
+            info["registered"][name] = f"{m['version']} 게이트 {'통과' if decision['passed'] else '탈락 ' + str(decision['reasons'])}" \
+                                       + (", 운영 승격" if promoted else "")
+
+    out = Path(a.out) / datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    out.mkdir(parents=True, exist_ok=True)
+    slim = {k: ({kk: vv for kk, vv in v.items() if kk != "extra_files"} if isinstance(v, dict) else v)
+            for k, v in info.items()}
+    (out / "report.json").write_text(json.dumps(slim, ensure_ascii=False, indent=1, default=str), encoding="utf-8")
+    (out / "report.md").write_text(report_md(info), encoding="utf-8")
+    print(f"보고서: {out / 'report.md'}")
+
+
+if __name__ == "__main__":
+    main()

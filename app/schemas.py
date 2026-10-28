@@ -46,6 +46,8 @@ class TrainRequest(BaseModel):
     auto_promote: bool = Field(False, description="학습이 끝나면 게이트를 거쳐 통과 시 바로 운영으로 승격")
     dataset: Literal["ren", "synthetic"] | None = Field(
         None, description="⑤ 잔여 수명 학습 데이터. ren(기본, Ren SCs) / synthetic(코드 확인용 가짜 곡선)")
+    use_current: bool | None = Field(
+        None, description="② ③에서 팩 전류(INA219)를 입력으로 쓸지. 기본 false (INA219 미확보)")
 
 
 class TrainJob(BaseModel):
@@ -63,7 +65,7 @@ class TrainJob(BaseModel):
 
 class FeedbackIn(BaseModel):
     pack_id: str
-    cell: int = Field(ge=0, le=3)
+    cell: int = Field(ge=1, le=4, description="셀 번호 1~4 (텔레메트리와 같음)")
     ts: float = Field(description="판정 시각 (epoch 초)")
     predicted: str
     corrected: str = Field(description="사람이 확인한 실제 상태")
@@ -89,6 +91,12 @@ class RulRequest(BaseModel):
 
 class CellQuery(BaseModel):
     pack_id: str = "pack-01"
-    cell: int = Field(0, ge=0, le=3)
+    cell: int = Field(1, ge=1, le=4, description="셀 번호 1~4")
+    start: datetime | None = None
+    end: datetime | None = None
+
+
+class PackQuery(BaseModel):
+    pack_id: str = "pack-01"
     start: datetime | None = None
     end: datetime | None = None

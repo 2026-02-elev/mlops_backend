@@ -1,0 +1,6 @@
+# ③ 고장 분류기, ⑥ 오토인코더 학습용 (서버 재학습, GPU PC 오프라인 학습)
+# 컨테이너·CI: CPU 버전 (pip install ... --extra-index-url https://download.pytorch.org/whl/cpu)
+# RTX 3090 PC: CUDA 버전은 pytorch.org의 설치 명령을 따른다
+torch>=2.3,<3.0
+# 합성 시나리오 설정 만들기 (scripts/make_synthetic_config.py)
+pyyaml>=6.0

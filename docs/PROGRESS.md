@@ -2,7 +2,7 @@
 
 다른 작업 세션이나 팀원이 이어서 볼 수 있도록 지금 어디까지 왔는지 적는다. 작업이 끝날 때마다 갱신한다.
 
-- 마지막 갱신: 2026-10-28
+- 마지막 갱신: 2026-10-30
 - 담당: 김영재 (MLOps, AI 모델)
 - 레포: `2026-02-elev/mlops_backend` (비공개), main (AI 모델은 PR #1로 병합)
 
@@ -42,7 +42,20 @@
 - ④ 상대 정전용량 오차 1.7%, 절대 정전용량 오차 4.3% (구간×셀 3008개)
 - 이전 120 run 결과와 비슷하다. ②는 그 팩의 정상 데이터로 학습해야 한다 (run마다 셀 정전용량이 다르면 크게 떨어짐)
 
+### 비교 실험 (2026-10-30) — [자세히](results/2026-10-30_compare.md)
+
+| 조건 | ② 내부저항 / 누설 / 과열 탐지율 | ③ 매크로 F1 | ⑥ AUROC |
+| --- | --- | --- | --- |
+| 기준선 (팩 고정, 전류 없음) | 100 / 61.5 / 100% | 0.830 | 0.770 |
+| 팩 전류 사용 | 100 / 23.1 / 100% (내부저항·과열 10초쯤 빨라짐) | 0.800 | 0.770 |
+| run마다 다른 팩 | 45.5 / 0 / 100% | 0.809 | 0.657 |
+
+- 팩 전류(INA219)는 ②③에 꼭 필요하지 않다. 전류가 꼭 필요한 곳은 ④의 절대 정전용량·내부저항이다 → INA219 구매는 "④ 절대값이 필요한가"로 판단
+- ②⑥은 그 리그의 정상 데이터로 다시 학습해야 한다. ③④는 팩이 바뀌어도 거의 그대로다
+
 ### 개선할 점
+
+- ② 팩별 보정: 첫 정상 충·방전 몇 번으로 셀 간 비율을 다시 맞추는 단계 (리그에 처음 배포할 때 필요)
 
 - ② 누설: 휴지 전압이 낮을 때(셀 0.35 V 근처) 누설 전압 변화가 ADC 한 칸(약 5 mV)보다 작아 늦거나 놓친다. ③이 누설을 잘 잡으니 ③ 결과와 함께 본다
 - ③ 내부저항 증가 오경보: 연속된 창 몇 개가 같은 판정일 때만 확정하는 방식(엣지 후처리)을 검토
@@ -53,7 +66,7 @@
 | 항목 | 현황 | AI 쪽 영향 |
 | --- | --- | --- |
 | 엣지 보드 | Raspberry Pi Zero 2 WH (Zero W에서 바뀜) + Arduino Nano | numpy 추론 그대로. RAM 512MB라 PyTorch는 엣지에 올리지 않음 |
-| 팩 전류 INA219 | 미구매, 전류 null | ②③은 전류 없이 동작 (`use_current=false`) |
+| 팩 전류 INA219 | 레포 문서상 미구매, 전류 null. 리그에 비슷한 보드가 보였다는 목격담 있음 (확인 중) | ②③은 전류 없이 동작 (`use_current=false`). 비교 실험상 ②③에는 큰 차이 없음, ④ 절대값에만 필요 |
 | 온도 센서 | 상온 이하 포화 (null) | 과열 판정은 센서 수정 전제 |
 | 밸런싱·냉각팬 | 회로 없음 / 검증 전 | 입력에서 뺌 |
 | 펌웨어 | 시운전 0.1.6-LOAD-VERIFY (셀당 1V 이하, MOSFET OFF 후 측정) | 내부저항 증가는 부하 중 측정이 있어야 보임 |
@@ -81,7 +94,7 @@ hardware, docs, arudino-firmware, data-collector, data-generator (안용호) / a
 
 ## 다음 할 일
 
-1. (완료 2026-10-28) RTX 3090 PC에서 합성 run 400개로 ②③⑥ 학습·평가. 다음은 `--vary-cells`, `--use-current` 비교와 ③ 큰 모델(1D-CNN 등) 비교
+1. (완료 2026-10-28) RTX 3090 PC에서 합성 run 400개로 ②③⑥ 학습·평가. (완료 2026-10-30) `--use-current`, `--vary-cells` 비교. 다음은 ② 팩별 보정, ③ 큰 모델(1D-CNN 등) 비교
 2. 서버가 학습 때와 같은 종류의 데이터를 읽게 하기. 지금 서버는 `DATA_SOURCE=demo`(작은 가짜 데이터)라 합성 데이터로 학습한 ⑥이 모든 구간을 의심 구간으로 낸다 (데이터가 학습 분포와 달라서 생기는 정상적인 반응). 합성 test run을 `TELEMETRY_DIR`에 두고 `DATA_SOURCE=files`로 바꾸거나 Gateway 연동 후 실측으로
 3. 리그 정상·고장 주입 데이터가 나오면 재학습·최종 검증
 4. Ren 데이터 받기 → ⑤ 학습 (허락 후)
@@ -90,5 +103,6 @@ hardware, docs, arudino-firmware, data-collector, data-generator (안용호) / a
 ## 작업 환경 메모
 
 - 코드: WSL `~/cellguard/mlops`, Docker Desktop + compose 개발 모드 (`docker compose up -d`)
+- 학습 PC: RTX 3090 lab-pc `~/cloudaiot` (mlops_backend, data-generator와 조직 레포 전부 clone). 노트북 WSL에서 Tailscale ssh로 접속
 - 테스트: `docker compose exec mlops python -m pytest -q -p no:cacheprovider tests`
 - 합성 데이터: 팀 `data-generator`의 `cg-sim` + `scripts/make_synthetic_config.py`

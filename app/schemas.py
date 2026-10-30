@@ -48,6 +48,8 @@ class TrainRequest(BaseModel):
         None, description="⑤ 잔여 수명 학습 데이터. ren(기본, Ren SCs) / synthetic(코드 확인용 가짜 곡선)")
     use_current: bool | None = Field(
         None, description="② ③에서 팩 전류(INA219)를 입력으로 쓸지. 기본 false (INA219 미확보)")
+    pack_normalized: bool | None = Field(
+        None, description="② 팩 보정 모델로 학습할지. 리그마다 POST /packs/{pack_id}/calibrate로 구한 보정값과 함께 쓴다")
 
 
 class TrainJob(BaseModel):

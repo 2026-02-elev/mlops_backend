@@ -59,8 +59,16 @@ def regime_index(charge: bool, discharge: bool) -> int:
 
 
 class ResidualScorer:
-    def __init__(self, model: dict):
+    def __init__(self, model: dict, calibration: dict | None = None):
+        """calibration: 팩 보정 {"cell_gain": [4개]}. 셀 이득 = 같은 전하가 들어갈 때 셀이 다른 셀 평균보다 몇 배 더 변하는지
+        (정전용량이 작은 셀은 1보다 큼). pack_normalized 모델은 전압 변화를 이 값으로 나눠 '평균 셀' 기준으로 판단한다.
+        보정값이 없으면 모든 셀 1.0 (보정 없음)으로 돈다."""
         self.coef = np.asarray(model["coef"], dtype=float)                 # (상태 4, 셀 4, F)
+        self.pack_normalized = bool(model.get("pack_normalized", False))
+        self.gain = None
+        if self.pack_normalized:
+            g = (calibration or {}).get("cell_gain")
+            self.gain = np.asarray(g if g is not None else [1.0] * self.coef.shape[1], dtype=float)
         self.std = np.asarray(model["residual_std_mv"], dtype=float) / 1000.0
         self.use_current = bool(model.get("use_current", False))
         self.temp_std = None if model.get("temp_std_c") is None else np.asarray(model["temp_std_c"], dtype=float)
@@ -121,6 +129,8 @@ class ResidualScorer:
         t_prev, v_prev, i_prev, reg_prev = prev
         r = 3 if reg_now != reg_prev else reg_now
         dv = v - v_prev
+        if self.gain is not None:   # 팩 보정: 전압 변화를 셀 이득으로 나눠 '평균 셀' 기준으로 맞춘다
+            dv = dv / self.gain
         x = features(dv, v_prev, i, i - i_prev if self.use_current else 0.0, self.use_current)
         dv_hat = (x * self.coef[r]).sum(axis=-1)
         z = np.clip((dv - dv_hat) / self.std[r], -Z_CLIP, Z_CLIP)
@@ -130,9 +140,10 @@ class ResidualScorer:
         return self._out(n, True, dv_hat, z, r)
 
 
-def score_run(model: dict, run: dict) -> dict:
-    """run 전체를 순서대로 update()에 넣은 결과 (T,4) 배열들. 학습·평가·모니터링용."""
-    sc = ResidualScorer(model)
+def score_run(model: dict, run: dict, calibration: dict | None = None) -> dict:
+    """run 전체를 순서대로 update()에 넣은 결과 (T,4) 배열들. 학습·평가·모니터링용.
+    calibration을 안 주면 run에 붙은 팩 보정(run["calibration"])을 쓴다."""
+    sc = ResidualScorer(model, calibration if calibration is not None else run.get("calibration"))
     T, n = run["v"].shape
     out = {k: np.zeros((T, n)) for k in ("dv_hat", "z", "score", "score_v", "score_t")}
     out["alarm"] = np.zeros((T, n), dtype=bool)

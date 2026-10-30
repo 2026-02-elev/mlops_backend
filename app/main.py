@@ -8,7 +8,7 @@ from fastapi import FastAPI
 
 from app.config import VERSION
 from app.core import jobs, scheduler
-from app.routers import edge, feedback, health, models, ops, predict, train
+from app.routers import edge, feedback, health, models, ops, packs, predict, train
 
 
 @asynccontextmanager
@@ -26,5 +26,5 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-for module in (health, models, train, predict, feedback, edge, ops):
+for module in (health, models, train, predict, feedback, edge, ops, packs):
     app.include_router(module.router)

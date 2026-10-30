@@ -169,6 +169,31 @@ def test_import_package_from_another_registry(client):
                        headers={"Content-Type": "application/zip"}).status_code == 400   # 이름이 다름
 
 
+# ---- 팩 보정 ----
+
+def test_pack_calibration_flow(client, tmp_path):
+    """리그 보정값 구하기 → 팩 보정 ② 학습 → 엣지가 보정값과 모델을 받아 테스트 벡터까지 통과."""
+    assert client.get("/packs/pack-01/calibration").status_code == 404
+    cal = client.post("/packs/pack-01/calibrate").json()
+    assert len(cal["cell_gain"]) == 4 and cal["segments"] >= 2
+    assert client.get("/packs/pack-01/calibration").json()["cell_gain"] == cal["cell_gain"]
+
+    r = client.post("/train/residual", json={"pack_normalized": True, "auto_promote": True})
+    job = client.get(f"/train/jobs/{r.json()['job_id']}").json()
+    assert job["status"] == "succeeded", job
+    m = client.get(f"/models/residual/{job['version']}").json()
+    assert m["metrics"]["pack_calibration"]["mode"] == "estimated"
+    _, files = _package(client, "residual", job["version"])
+    assert json.loads(files["model.json"])["pack_normalized"] is True
+
+    from app.edge_ref.ota_agent import OtaAgent
+    edge = OtaAgent(ClientHttp(client), "pack-01", tmp_path / "edge_cal")
+    assert edge.update_calibration()["action"] == "saved"
+    assert edge.check_and_apply()["action"] == "applied"           # 테스트 벡터 안의 보정값으로 검증 통과
+    scorer = edge.load_scorer()
+    assert scorer.gain is not None and np.allclose(scorer.gain, cal["cell_gain"])
+
+
 # ---- 서버 AI ----
 
 def test_degradation_recovers_demo_cell_capacitance(client):

@@ -87,6 +87,39 @@ def test_event_extraction():
     assert events.detect(run, alarm, evs[0]) == 1.0 and events.detect(run, alarm, evs[1]) is None
 
 
+def test_pack_gain_math_and_estimate():
+    from app.pipelines import calibration
+    g = calibration.gains_from_relcap([1.0, 1.0, 1.0, 1.0])
+    assert g == [1.0, 1.0, 1.0, 1.0]
+    g = calibration.gains_from_relcap([0.9, 1.0, 1.05, 1.05])
+    assert g[0] > 1.0 > g[2]                                 # 정전용량이 작은 셀일수록 더 많이 변한다
+    obs, truth = demo_data.simulate(21, "normal", duration=400, current_sensor=False)
+    run = telemetry.from_records(obs, truth, run_id="cal")
+    cal = calibration.estimate([run], min_segments=1)
+    assert cal and len(cal["cell_gain"]) == 4 and all(0.8 < x < 1.2 for x in cal["cell_gain"])
+
+
+def test_pack_normalized_scorer_matches_training_design(runs):
+    """팩 보정 모델도 학습 표본 구성과 엣지 추론이 같은 예측을 한다."""
+    from app.pipelines import calibration
+    calibration.attach(runs, "estimated")
+    model = residual.fit([r for r in runs if r["split"] == "train" and not r["label"].any()], [], False,
+                         pack_normalized=True)
+    run = next(r for r in runs if r.get("calibration"))
+    rows = residual.design(run, False, pack_normalized=True)
+    sc = ResidualScorer(model, run["calibration"])
+    preds = []
+    for k in range(len(run["t"])):
+        o = sc.update({"t": run["t"][k], "v": run["v"][k], "i": run["i"][k], "temp": run["temp"][k],
+                       "charge": run["charge"][k], "discharge": run["discharge"][k]})
+        if o["valid"]:
+            preds.append(o["dv_hat"])
+    coef = np.asarray(model["coef"])
+    assert np.allclose(preds, [np.einsum("cf,cf->c", x, coef[r]) for r, x, _ in rows], atol=1e-10)
+    for r in runs:
+        r.pop("calibration", None)
+
+
 def test_relative_capacitance_needs_no_current():
     obs, truth = demo_data.simulate(11, "normal", duration=400, current_sensor=False)
     rows = degradation.estimate(telemetry.from_records(obs, truth, run_id="n"))

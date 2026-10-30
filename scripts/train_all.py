@@ -33,7 +33,8 @@ def report_md(info: dict) -> str:
     L += [f"- 데이터: `{info['data_path']}` — run {d['runs']}개, 샘플 {d['samples']}개, 출처 {', '.join(d['sources'])}",
           f"- 분할(run 단위): {d['by_split']}",
           f"- 고장 샘플 수: {d['fault_samples']}",
-          f"- 팩 전류 입력: {'사용' if info['use_current'] else '사용 안 함 (INA219 미확보 기준)'}", ""]
+          f"- 팩 전류 입력: {'사용' if info['use_current'] else '사용 안 함 (INA219 미확보 기준)'}",
+          f"- ② 팩 보정: {info.get('pack_normalized_desc', '사용 안 함')}", ""]
     if "synthetic" in d["sources"]:
         L += ["> 합성 데이터 결과다. 실측이 아니므로 성능으로 소개하지 않고, 방법과 파이프라인 확인용으로 쓴다.", ""]
     r = info["residual"]["metrics"]
@@ -47,7 +48,9 @@ def report_md(info: dict) -> str:
         a, b = t["residual"][c], t["baseline_trip"][c]
         delay = "-" if a["mean_delay_s"] is None else f"{a['mean_delay_s']:.1f}"
         L.append(f"| {CLASS_KO[c]} | {a['events']} | {_fmt(a['recall'], True)} | {delay} | {_fmt(b['recall'], True)} |")
-    L += ["", f"λ 선택 과정: {r['calibration']}", ""]
+    if r.get("pack_calibration"):
+        L += ["", f"팩 보정: {r['pack_calibration']}"]
+    L += ["", f"λ 선택 과정: {r['lambda_search']}", ""]
     if "classifier" in info:
         c = info["classifier"]["metrics"]
         L += ["## ③ 고장 분류기", "",
@@ -88,6 +91,9 @@ def main():
     ap.add_argument("--data", required=True, help="normalized_sample_v1 run 폴더들이 있는 경로 (cg-sim generate 출력)")
     ap.add_argument("--out", default="reports")
     ap.add_argument("--use-current", action="store_true", help="②③에 팩 전류 입력 사용 (INA219 있는 경우)")
+    ap.add_argument("--pack-normalized", action="store_true", help="② 팩 보정 모델로 학습 (리그마다 보정값과 함께 씀)")
+    ap.add_argument("--calibration-mode", choices=["estimated", "oracle"], default="estimated",
+                    help="팩 보정을 데이터로 추정(estimated)할지, 합성 데이터의 실제 정전용량(oracle, 상한선)으로 할지")
     ap.add_argument("--skip", default="", help="건너뛸 모델 (예: classifier,anomaly)")
     ap.add_argument("--register", action="store_true", help="MODEL_DIR 저장소에 새 버전으로 등록")
     ap.add_argument("--promote", action="store_true", help="등록 후 게이트를 통과하면 운영으로 승격")
@@ -99,11 +105,13 @@ def main():
     if not runs:
         raise SystemExit(f"{a.data}에 run이 없음")
     info = {"created_at": datetime.now(timezone.utc).isoformat(timespec="seconds"), "data_path": a.data,
-            "use_current": a.use_current, "data": telemetry.summary(runs)}
+            "use_current": a.use_current, "data": telemetry.summary(runs),
+            "pack_normalized_desc": f"사용 ({a.calibration_mode})" if a.pack_normalized else "사용 안 함"}
     print(f"데이터 {info['data']} ({time.time() - t0:.0f}s)")
 
     t0 = time.time()
-    info["residual"] = residual.train_on(runs, use_current=a.use_current)
+    info["residual"] = residual.train_on(runs, use_current=a.use_current, pack_normalized=a.pack_normalized,
+                                         calibration_mode=a.calibration_mode)
     print(f"② 완료 ({time.time() - t0:.0f}s) val 탐지율 {info['residual']['metrics']['val_event_recall']}")
     if "classifier" not in skip:
         t0 = time.time()

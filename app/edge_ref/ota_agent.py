@@ -121,7 +121,8 @@ class OtaAgent:
         return True, "체크섬과 테스트 벡터 통과", files
 
     def _run_test_vectors(self, model: dict, vectors: dict) -> tuple[bool, str]:
-        runner = self.scorer_factory(model)
+        cal = vectors.get("calibration")   # 팩 보정을 쓰는 ② 모델은 학습 때 쓴 보정값이 테스트 벡터에 같이 들어 있다
+        runner = self.scorer_factory(model, cal) if cal is not None else self.scorer_factory(model)
         tol = vectors["tolerance"]
         for i, step in enumerate(vectors["steps"]):
             out = runner.update(as_step(step["input"]))
@@ -163,9 +164,23 @@ class OtaAgent:
         previous.rename(current)
         return self._report(self.current_version, "rolled_back", f"{bad}에서 되돌림: {reason}")
 
+    def update_calibration(self) -> dict:
+        """이 팩의 보정값을 서버에서 받아 저장한다 (리그 설치 후 보정이 끝났을 때 한 번, 보정이 바뀌면 다시).
+        모델 폴더(current/previous) 밖에 두어서 모델을 바꾸거나 되돌려도 보정값은 그대로 남는다."""
+        status, _, body = self.http.get(f"/packs/{self.pack_id}/calibration")
+        if status != 200:
+            return {"action": "none", "reason": f"서버에 이 팩의 보정값이 없음 (HTTP {status})"}
+        self.root.mkdir(parents=True, exist_ok=True)
+        (self.root / "calibration.json").write_bytes(body)
+        return {"action": "saved", "calibration": json.loads(body)}
+
     def load_scorer(self):
-        """지금 적용된 모델로 추론기를 만든다. 엣지의 판정 루프가 이걸 쓴다."""
+        """지금 적용된 모델로 추론기를 만든다. 엣지의 판정 루프가 이걸 쓴다.
+        팩 보정을 쓰는 ② 모델이면 저장해 둔 보정값을 같이 넣는다."""
         model = json.loads((self.root / "current" / "model.json").read_text(encoding="utf-8"))
+        cal_path = self.root / "calibration.json"
+        if model.get("pack_normalized") and cal_path.exists():
+            return self.scorer_factory(model, json.loads(cal_path.read_text(encoding="utf-8")))
         return self.scorer_factory(model)
 
     def _report(self, version: str, status: str, detail: str) -> dict:

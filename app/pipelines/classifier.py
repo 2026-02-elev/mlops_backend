@@ -181,7 +181,8 @@ def train_on(runs: list[dict], residual_model: dict | None = None, use_current: 
     if not any(r["label"].any() for r in labelled):
         raise ValueError("고장 라벨이 있는 run이 없음 (합성 데이터 또는 리그 고장 주입 세션 필요)")
     by = {s: [r for r in labelled if r["split"] == s] for s in ("train", "val", "test")}
-    if residual_model is None:
+    if residual_model is None or residual_model.get("pack_normalized"):
+        # ③ 안의 z 계산용 ②는 팩 보정 없이 쓴다 (엣지 FaultClassifier가 보정값 없이 돌기 때문에 학습과 맞춘다)
         normal = lambda rs: [r for r in rs if not r["label"].any()]   # noqa: E731
         residual_model = residual_pipeline.fit(normal(by["train"]), normal(by["val"]), use_current)
     data = {s: _dataset(rs, residual_model, use_current) for s, rs in by.items()}

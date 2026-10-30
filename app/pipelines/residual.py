@@ -6,11 +6,15 @@
   3. EWMA λ 후보마다 임계값 = max(4, 정상 val run 최대 점수 × 1.2)로 두고, val 고장 run 탐지율이 가장 좋은 λ를 고른다
   4. test run으로 고장 종류별 탐지율·지연, 정상 run 오경보율을 낸다. 같은 이벤트에 대한 ① 고정 임계값(TRIP) 탐지율도 같이 낸다
   5. 엣지 기준 구현으로 test_vectors를 만들어 OTA 패키지에 넣는다
+
+pack_normalized=true면 팩 보정(pipelines/calibration.py의 셀 이득)을 곱한 입력으로 학습한다.
+팩마다 다른 셀 정전용량 비율을 보정값이 흡수하므로, 모델 하나를 여러 리그에 쓸 수 있다 (리그마다 보정값만 구함).
 """
 import numpy as np
 
 from app.core import data_client, telemetry
 from app.edge_ref.residual import REGIMES, ResidualScorer, features, score_run
+from app.pipelines import calibration as pack_calibration
 from app.pipelines import events
 
 LAMBDAS = [0.01, 0.02, 0.05, 0.1]
@@ -30,16 +34,27 @@ def _good(run, use_current):
     return ok
 
 
-def design(run: dict, use_current: bool):
+def _gain(run: dict, pack_normalized: bool):
+    """ResidualScorer와 같은 규칙: pack_normalized면 run의 팩 보정, 없으면 이득 1."""
+    if not pack_normalized:
+        return None
+    cal = run.get("calibration") or {}
+    return np.asarray(cal.get("cell_gain") or [1.0] * run["v"].shape[1], dtype=float)
+
+
+def design(run: dict, use_current: bool, pack_normalized: bool = False):
     """엣지 ResidualScorer와 같은 규칙으로 (상태, 입력 X (4,F), ΔV (4,)) 표본을 만든다."""
     ok = _good(run, use_current)
     reg = telemetry.regime(run["charge"], run["discharge"])
+    gain = _gain(run, pack_normalized)
     rows = []
     for k in range(1, len(run["t"])):
         if not (ok[k] and ok[k - 1]) or run["t"][k] - run["t"][k - 1] > MAX_GAP_S:
             continue
         r = 3 if reg[k] != reg[k - 1] else int(reg[k])
         dv = run["v"][k] - run["v"][k - 1]
+        if gain is not None:
+            dv = dv / gain
         di = run["i"][k] - run["i"][k - 1] if use_current else 0.0
         rows.append((r, features(dv, run["v"][k - 1], run["i"][k], di, use_current), dv))
     return rows
@@ -51,8 +66,8 @@ def _stack(rows):
     return (np.array([r for r, _, _ in rows]), np.stack([x for _, x, _ in rows]), np.stack([d for _, _, d in rows]))
 
 
-def fit(train_runs, val_runs, use_current: bool) -> dict:
-    R, X, Y = _stack([row for run in train_runs for row in design(run, use_current)])
+def fit(train_runs, val_runs, use_current: bool, pack_normalized: bool = False) -> dict:
+    R, X, Y = _stack([row for run in train_runs for row in design(run, use_current, pack_normalized)])
     if len(R) < MIN_SAMPLES:
         raise ValueError(f"정상 학습 표본이 부족함 ({len(R)}개)")
     n_feat, n_cells = X.shape[2], X.shape[1]
@@ -63,7 +78,7 @@ def fit(train_runs, val_runs, use_current: bool) -> dict:
             m = R == r
             coef[r, c] = np.linalg.lstsq(X[m, c], Y[m, c], rcond=None)[0] if m.sum() >= MIN_SAMPLES else pooled
 
-    Rv, Xv, Yv = _stack([row for run in val_runs for row in design(run, use_current)])
+    Rv, Xv, Yv = _stack([row for run in val_runs for row in design(run, use_current, pack_normalized)])
     if len(Rv) < MIN_SAMPLES:
         Rv, Xv, Yv = R, X, Y
     resid = Yv - np.einsum("ncf,ncf->nc", Xv, coef[Rv])
@@ -84,7 +99,7 @@ def fit(train_runs, val_runs, use_current: bool) -> dict:
         temp_offset = np.nanmean(dev, axis=0).round(4).tolist()
         temp_std = np.maximum(np.nanstd(dev, axis=0), 0.05).round(4).tolist()
 
-    return {"type": "residual_xcell", "use_current": use_current,
+    return {"type": "residual_xcell", "use_current": use_current, "pack_normalized": pack_normalized,
             "features": ["dv_others", "v_prev", "bias"] + (["i", "di"] if use_current else []),
             "regimes": REGIMES, "coef": coef.round(8).tolist(),
             "residual_std_mv": (std * 1000).round(4).tolist(),
@@ -141,7 +156,8 @@ def _vec(x):
 
 
 def test_vectors(model: dict, run: dict) -> dict:
-    sc = ResidualScorer(model)
+    cal = run.get("calibration") if model.get("pack_normalized") else None
+    sc = ResidualScorer(model, cal)
     steps = []
     for k in range(min(N_TEST_VECTORS, len(run["t"]))):
         step = {"t": float(run["t"][k]), "v": _vec(run["v"][k]), "i": _vec(run["i"][k])[0],
@@ -152,19 +168,22 @@ def test_vectors(model: dict, run: dict) -> dict:
         steps.append({"input": step, "expected": {"score": o["score"].tolist(), "alarm": o["alarm"].astype(int).tolist(),
                                                   "valid": bool(o["valid"])}})
     return {"description": "엣지 OTA 적용 후 자체 확인용. 처음부터 순서대로 update()에 넣고 expected와 비교한다. "
-                           "입력의 null은 NaN으로 넣는다",
-            "reference": "app/edge_ref/residual.py", "tolerance": 1e-6, "steps": steps}
+                           "입력의 null은 NaN으로 넣는다. calibration이 있으면 그 팩 보정으로 추론기를 만든다",
+            "reference": "app/edge_ref/residual.py", "tolerance": 1e-6, "calibration": cal, "steps": steps}
 
 
-def train_on(runs: list[dict], use_current: bool = False) -> dict:
+def train_on(runs: list[dict], use_current: bool = False, pack_normalized: bool = False,
+             calibration_mode: str = "estimated") -> dict:
+    """pack_normalized면 run마다 팩 보정을 붙여서(calibration_mode: estimated / oracle) 학습·평가한다."""
     by = {s: [r for r in runs if r["split"] == s] for s in ("train", "val", "test")}
     normal = {s: [r for r in rs if r["label"] is None or not r["label"].any()] for s, rs in by.items()}
     fault = {s: [r for r in rs if r["label"] is not None and r["label"].any()] for s, rs in by.items()}
     if use_current and not any((~np.isnan(r["i"])).any() for r in normal["train"]):
         raise ValueError("use_current=true인데 학습 데이터에 팩 전류가 없음")
-    model = fit(normal["train"], normal["val"], use_current)
+    cal_counts = pack_calibration.attach(runs, calibration_mode) if pack_normalized else None
+    model = fit(normal["train"], normal["val"], use_current, pack_normalized)
     model, trials = calibrate(model, normal["val"] or normal["train"], fault["val"])
-    rv, xv, yv = _stack([row for run in normal["val"] for row in design(run, use_current)])
+    rv, xv, yv = _stack([row for run in normal["val"] for row in design(run, use_current, pack_normalized)])
     rmse = np.sqrt(np.mean((yv - np.einsum("ncf,ncf->nc", xv, np.asarray(model["coef"])[rv])) ** 2, axis=0)) * 1000 \
         if len(rv) else np.zeros(4)
     test = evaluate(model, by["test"] or by["val"])
@@ -172,7 +191,8 @@ def train_on(runs: list[dict], use_current: bool = False) -> dict:
     metrics = {
         "val_rmse_mv": rmse.round(4).tolist(), "val_rmse_mv_max": round(float(rmse.max()), 4),
         "val_event_recall": val["residual"]["all"]["recall"], "val_false_alarms_per_h": val["false_alarms_per_h"],
-        "test": test, "calibration": trials,
+        "test": test, "lambda_search": trials,
+        "pack_calibration": None if cal_counts is None else {"mode": calibration_mode, **cal_counts},
         "n_runs": {s: len(v) for s, v in by.items()},
     }
     vec_run = (normal["test"] or normal["val"] or normal["train"])[0]
@@ -191,7 +211,5 @@ def train_on(runs: list[dict], use_current: bool = False) -> dict:
 
 def train(params: dict) -> dict:
     runs = data_client.load_runs(params.get("pack_id", "pack-01"), params.get("start"), params.get("end"))
-    use_current = params.get("use_current")
-    if use_current is None:
-        use_current = False
-    return train_on(runs, use_current=bool(use_current))
+    return train_on(runs, use_current=bool(params.get("use_current") or False),
+                    pack_normalized=bool(params.get("pack_normalized") or False))

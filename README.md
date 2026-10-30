@@ -23,11 +23,12 @@ app/
 ├── schemas.py            요청·응답 형식 = 다른 담당과의 약속 (/docs에 그대로 문서화)
 ├── routers/              HTTP 창구. 입력 확인 → core 호출 → 응답만 한다
 │   ├── health.py         /health
-│   ├── models.py         /models    저장소, 게이트 판정, 운영 승격, OTA 패키지
+│   ├── models.py         /models    저장소, 게이트 판정, 운영 승격, OTA 패키지, 모델 가져오기
 │   ├── train.py          /train     학습 시작, 작업 목록·상태
-│   ├── predict.py        /predict   서버 AI (④⑤ 동작, ⑥ 미구현)
+│   ├── predict.py        /predict   서버 AI (④⑤⑥)
 │   ├── feedback.py       /feedback  라벨 정정
 │   ├── edge.py           /edge      엣지 적용 버전 보고 (배포 이력)
+│   ├── packs.py          /packs     팩 보정 (리그별 셀 이득)
 │   └── ops.py            /monitoring, /scheduler  드리프트 감시, 자동 재학습
 ├── core/                 실제 일. HTTP와 상관없이 동작한다
 │   ├── registry.py       모델 저장소 (버전, 단계, 파일별 체크섬, 학습 데이터 범위)
@@ -46,6 +47,7 @@ app/
 │   ├── anomaly.py        ⑥ 오토인코더 학습·의심 구간 찾기 (PyTorch)
 │   ├── degradation.py    ④ 정전용량·내부저항 추정 (전류 없으면 셀 간 상대값)
 │   ├── rul.py            ⑤ 잔여 수명 (가우시안 프로세스, Ren SCs 데이터)
+│   ├── calibration.py    팩 보정 (셀 이득, ② pack_normalized 모델용)
 │   └── events.py         고장 이벤트 단위 평가 (탐지율, 지연, 오경보, ① TRIP 비교)
 └── edge_ref/             엣지 담당에게 넘길 기준 구현 (numpy와 표준 라이브러리만)
     ├── residual.py       엣지가 ②를 실행하는 방식
@@ -71,6 +73,7 @@ tests/test_api.py         전체 흐름 테스트
 | 운영 승격 | `POST /models/{name}/{version}/promote` | 동작. 게이트 탈락이면 409, `?force=true`로 강제 가능(기록됨) |
 | OTA 패키지 | `GET /models/{name}/{version}/package` | 동작. 파일별 체크섬 + 테스트 벡터 포함 |
 | 모델 가져오기 | `POST /models/{name}/import` | 동작. GPU PC에서 학습한 패키지를 체크섬 확인 후 새 버전으로 등록 (`scripts/upload_models.py`) |
+| 팩 보정 | `POST /packs/{pack_id}/calibrate`, `GET /packs/{pack_id}/calibration` | 동작. 리그마다 셀 정전용량 비율을 구해 ② 보정 모델에 넣음 (`docs/AI_MODELS.md`) |
 | ② 학습 | `POST /train/residual` | 동작. 고장 탐지율·오경보·① TRIP 비교까지 평가 |
 | ③ 학습 | `POST /train/classifier` | 동작 (PyTorch). OTA 패키지에 테스트 벡터 포함 |
 | ⑥ 학습 | `POST /train/anomaly` | 동작 (PyTorch, 서버 전용) |

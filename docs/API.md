@@ -60,6 +60,13 @@
 | `GET` | `/scheduler` | 자동 재학습 설정과 마지막 실행 결과. | - | 200 | - |
 | `POST` | `/scheduler/tick` | 재학습이 필요한지 지금 한 번 확인하고, 필요하면 학습 → 게이트 → 승격까지 실행한다. | - | 200 | - |
 
+## 팩 보정
+
+| 메서드 | 경로 | 설명 | 요청 본문 | 성공 | 그 외 응답 |
+| --- | --- | --- | --- | --- | --- |
+| `POST` | `/packs/{pack_id}/calibrate` | 이 팩의 정상 운전 데이터로 셀 이득(보정값)을 구해 저장한다. 셀이 건강할 때(리그 설치 직후) 실행한다. | - | 200 | - |
+| `GET` | `/packs/{pack_id}/calibration` | 이 팩의 최신 보정값. 엣지 OTA 에이전트가 받아 간다. | - | 200 | 404 |
+
 ## 데이터 형식
 
 ### CellQuery
@@ -173,3 +180,4 @@
 | `auto_promote` | boolean |  | 학습이 끝나면 게이트를 거쳐 통과 시 바로 운영으로 승격 |
 | `dataset` | ren / synthetic / null |  | ⑤ 잔여 수명 학습 데이터. ren(기본, Ren SCs) / synthetic(코드 확인용 가짜 곡선) |
 | `use_current` | boolean / null |  | ② ③에서 팩 전류(INA219)를 입력으로 쓸지. 기본 false (INA219 미확보) |
+| `pack_normalized` | boolean / null |  | ② 팩 보정 모델로 학습할지. 리그마다 POST /packs/{pack_id}/calibrate로 구한 보정값과 함께 쓴다 |

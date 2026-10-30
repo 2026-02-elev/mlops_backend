@@ -944,6 +944,84 @@
           }
         }
       }
+    },
+    "/packs/{pack_id}/calibrate": {
+      "post": {
+        "tags": [
+          "팩 보정"
+        ],
+        "summary": "Calibrate",
+        "description": "이 팩의 정상 운전 데이터로 셀 이득(보정값)을 구해 저장한다. 셀이 건강할 때(리그 설치 직후) 실행한다.",
+        "operationId": "calibrate_packs__pack_id__calibrate_post",
+        "parameters": [
+          {
+            "name": "pack_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Pack Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "보정에 쓸 정상 충·방전 구간이 부족함"
+          }
+        }
+      }
+    },
+    "/packs/{pack_id}/calibration": {
+      "get": {
+        "tags": [
+          "팩 보정"
+        ],
+        "summary": "Get Calibration",
+        "description": "이 팩의 최신 보정값. 엣지 OTA 에이전트가 받아 간다.",
+        "operationId": "get_calibration_packs__pack_id__calibration_get",
+        "parameters": [
+          {
+            "name": "pack_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Pack Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "404": {
+            "description": "보정값이 아직 없음"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -1518,6 +1596,18 @@
             ],
             "title": "Use Current",
             "description": "② ③에서 팩 전류(INA219)를 입력으로 쓸지. 기본 false (INA219 미확보)"
+          },
+          "pack_normalized": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pack Normalized",
+            "description": "② 팩 보정 모델로 학습할지. 리그마다 POST /packs/{pack_id}/calibrate로 구한 보정값과 함께 쓴다"
           }
         },
         "type": "object",

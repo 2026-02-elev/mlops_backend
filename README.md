@@ -1,7 +1,44 @@
 # CellGuard MLOps
 
 CellGuard 서버의 MLOps 컨테이너. 학습·재학습, 모델 저장소, 배포 게이트, OTA 패키지, 서버 AI, 모니터링을 맡는다.
-아키텍처 명세서(SAD v0.1)의 MLOps 컨테이너, OTA 패키지(4.2), 모델 배치(4.3), 데이터 모델(5.4), 모니터링(8장)을 따른다.
+아키텍처 명세서(SAD v0.2)의 MLOps 컨테이너, OTA 패키지(4.2), 모델 배치(4.3), 데이터 모델(5.4), 모니터링(8장)을 따른다.
+
+## 성능
+
+### 실측 (리그 14세션, 2026-11-11)
+
+안용호 수집기가 내보낸 리그 데이터(2026-11-07~10, 약 22시간)로 학습하고, 시간상 마지막 3세션으로 평가했다.
+평가 구간은 정상 운전 1.5시간, 고장 이벤트 종류별 10~19개다. 자세한 내용은 [docs/results/2026-11-11_measured.md](docs/results/2026-11-11_measured.md).
+
+| 고장 | 맡는 판정기 | 탐지율 / 정확도 | 평균 지연 | ① 고정 임계값 |
+| --- | --- | --- | --- | --- |
+| 과열 (17건) | ② 잔차 모델 | 탐지율 100% | 18초 | 0% |
+| 누설 (10건) | ③ 고장 분류기 | 고장 종류 정확도 90% | - | 0% |
+| 내부저항 증가 (19건) | 부하 측정 판정 | 탐지율 100%, 셀 식별 100% | 부하 측정 1번 | 0% |
+
+| 모델 | 지표 |
+| --- | --- |
+| ② 잔차 모델 | 정상 1.5시간 동안 오경보 0회 (임계값 7.13) |
+| ③ 고장 분류기 | 창 단위 정확도 97.8%, 매크로 F1 0.659. 재현율 / 정밀도: 누설 77% / 76%, 과열 84% / 87%, 내부저항 증가 12% / 2% (이 고장은 부하 측정 판정이 맡음). 정상 창의 1.6%를 고장으로 분류 |
+| 부하 측정 판정 | 정상 부하 169번 중 경보 0번. 주입 셀 점수 중앙값 6.9, 정상 최대 3.0, 임계값 4.0 |
+| ⑥ 오토인코더 | AUROC 0.60, 정상 창 오경보 0.2%. 가장 약해서 검토용으로만 쓴다 |
+| ④ 열화 추정 | 정답 정전용량이 없어 정확도는 못 잰다. 정상 구간 138개에서 셀별 상대 정전용량 표준편차 0.025~0.037 (반복성) |
+
+> 리그 1대·팩 1개, 셀 전압 0.8 V 이하, 전류 센서 없음. 라벨은 수집기가 명령한 고장 주입이고 실제 셀 고장을 검증한 라벨은 아니다
+> (측정값에 효과가 보이는 것은 확인함). 이 리그에서 이렇게 동작했다는 결과로만 쓴다.
+
+### 합성 데이터 (400 run, 2026-10-28)
+
+팀 생성기로 만든 합성 데이터라 성능이 아니라 방법 확인용이다. test 56 run, 고장 이벤트 종류별 11~13개.
+자세한 내용은 [docs/results/2026-10-28_synth400_rtx3090.md](docs/results/2026-10-28_synth400_rtx3090.md).
+
+| | 내부저항 증가 | 누설 | 과열 |
+| --- | --- | --- | --- |
+| ② 탐지율 · 평균 지연 | 100% · 33초 | 61.5% · 102초 | 100% · 17초 |
+| ③ 고장 종류 정확도 | 100% | 100% | 100% |
+| ① 고정 임계값 | 0% | 0% | 0% |
+
+② 오경보 시간당 0회, ③ 매크로 F1 0.83 · 창 정확도 95.5%, ⑥ AUROC 0.77, ④ 상대 정전용량 오차 1.7%.
 
 ## 문서
 
@@ -9,7 +46,8 @@ CellGuard 서버의 MLOps 컨테이너. 학습·재학습, 모델 저장소, 배
 | --- | --- |
 | [docs/GUIDE.md](docs/GUIDE.md) | 핵심 개념, 학습부터 엣지 적용까지의 흐름, 모델별 설명. **처음이면 여기부터** |
 | [docs/PROGRESS.md](docs/PROGRESS.md) | 지금 어디까지 왔는지, 정해진 것, 확인이 필요한 것, 다음 할 일 |
-| [docs/AI_MODELS.md](docs/AI_MODELS.md) | AI 모델 ①~⑥ 설계, 합성 학습 데이터 만들기, RTX 3090 PC에서 학습하기 |
+| [docs/AI_MODELS.md](docs/AI_MODELS.md) | AI 모델 ①~⑥과 부하 측정 판정 설계, 합성 학습 데이터 만들기, 실측 데이터로 학습하기, RTX 3090 PC에서 학습하기 |
+| [docs/results/](docs/results/) | 학습·실험 결과 (합성 400 run, 비교 실험, 팩 보정, 실측) |
 | [docs/API.md](docs/API.md) | 엔드포인트와 요청·응답 형식 (코드에서 자동 생성) |
 | [docs/openapi.json](docs/openapi.json) | 같은 명세를 도구(Swagger, Postman 등)로 불러올 수 있는 파일 |
 | [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) | 자주 겪는 오류와 해결 |
@@ -39,6 +77,7 @@ app/
 │   ├── scheduler.py      자동 재학습 (확인 → 학습 → 게이트 → 승격)
 │   ├── store.py          임시 저장소 (DB 대신 파일)
 │   ├── telemetry.py      텔레메트리 표준 형식 (normalized_sample_v1 → run). 모든 모델이 이것만 읽는다
+│   ├── measured.py       실측 번들(수집기 export) → cycle 단위 run, 명령한 주입 라벨, 부하 측정 쌍
 │   ├── data_client.py    학습 데이터 가져오기 (demo / 합성·수집기 파일 / 나중에 Gateway)
 │   └── demo_data.py      테스트·시연용 작은 가짜 데이터
 ├── pipelines/
@@ -48,18 +87,25 @@ app/
 │   ├── degradation.py    ④ 정전용량·내부저항 추정 (전류 없으면 셀 간 상대값)
 │   ├── rul.py            ⑤ 잔여 수명 (가우시안 프로세스, Ren SCs 데이터)
 │   ├── calibration.py    팩 보정 (셀 이득, ② pack_normalized 모델용)
+│   ├── load_esr.py       부하 측정 내부저항 판정 학습·평가 (실측)
 │   └── events.py         고장 이벤트 단위 평가 (탐지율, 지연, 오경보, ① TRIP 비교)
 └── edge_ref/             엣지 담당에게 넘길 기준 구현 (numpy와 표준 라이브러리만)
     ├── residual.py       엣지가 ②를 실행하는 방식
     ├── classifier.py     엣지가 ③을 실행하는 방식
+    ├── load_check.py     엣지가 부하 측정으로 내부저항 증가를 판정하는 방식
     └── ota_agent.py      엣지 OTA 에이전트 (확인 → 받기 → 검증 → 적용 → 보고 → 되돌림)
 scripts/
 ├── demo_ota.py           배포 전 과정 시연
 ├── export_api.py         API 명세 문서 생성
 ├── make_synthetic_config.py  AI 학습용 합성 시나리오 설정 (팀 생성기 cg-sim 입력)
-└── train_all.py          ②③⑥ 학습 + ④ 평가 + 보고서 (GPU PC 오프라인용)
-docs/                     가이드, 문제 해결, API 명세 (API.md·openapi.json은 export_api.py가 생성)
-tests/test_api.py         전체 흐름 테스트
+├── train_all.py          ②③⑥ 학습 + ④ 평가 + 보고서 (GPU PC 오프라인용, 합성·실측 번들 모두)
+├── upload_models.py      GPU PC에서 학습한 모델을 서버 저장소로 올리기
+└── check_deploy.py       서버에 올린 모델의 테스트 벡터 재현 확인
+docs/                     가이드, 문제 해결, API 명세 (API.md·openapi.json은 export_api.py가 생성), 결과(results/)
+tests/
+├── test_api.py           전체 흐름 테스트 (서버)
+├── test_models.py        모델 코드 단위 테스트
+└── test_measured.py      실측 번들 읽기, 부하 측정 판정, 짧은 창 설정
 .github/workflows/        깃허브에 올리면 자동 테스트
 ```
 
@@ -78,6 +124,8 @@ tests/test_api.py         전체 흐름 테스트
 | ③ 학습 | `POST /train/classifier` | 동작 (PyTorch). OTA 패키지에 테스트 벡터 포함 |
 | ⑥ 학습 | `POST /train/anomaly` | 동작 (PyTorch, 서버 전용) |
 | ⑤ 학습 | `POST /train/rul` | 코드 완료. Ren 데이터가 오면 동작. `"dataset": "synthetic"`으로 코드 확인 가능 |
+| 실측 학습 | `python -m scripts.train_all --data <번들 폴더>` | 동작 (오프라인). 실측용 설정이 자동으로 붙음 (`docs/AI_MODELS.md`) |
+| 부하 측정 내부저항 판정 | `train_all` 안에서 학습·평가 | 학습·평가 동작. 서버 API, OTA 패키지, 게이트 연결은 아직 |
 | 학습 작업 | `GET /train/jobs`, `/train/jobs/{id}` | 동작 |
 | ④ 열화 추세 | `POST /predict/degradation` | 동작 (전류 없으면 셀 간 상대 정전용량) |
 | ⑤ 잔여 수명 예측 | `POST /predict/rul` | 동작 (운영 중인 ⑤ 모델 필요) |
@@ -192,7 +240,7 @@ curl -X POST localhost:8000/train/rul -H "Content-Type: application/json" -d '{"
 
 | 지금 | 나중에 | 바꿀 파일 |
 | --- | --- | --- |
-| 가짜·합성 학습 데이터 (`DATA_SOURCE=demo`, `files`) | Gateway → 시계열 DB 조회, 리그 실측 | `core/data_client.py` |
+| 가짜·합성 학습 데이터 (`DATA_SOURCE=demo`, `files`), 실측은 수집기 export 파일 | Gateway → 시계열 DB 조회 | `core/data_client.py`, `core/measured.py` |
 | 피드백·엣지 보고·작업 기록을 파일에 저장 | DB | `core/store.py`, `core/jobs.py` |
 | 판정 임계값, 게이트 기준, ⑤ 수명 끝 기준 | 리그·Ren 데이터로 결정 | `pipelines/residual.py`, `core/gate.py`, `pipelines/rul.py` |
 | OTA는 pull 방식 기준 구현까지 | pull / push 방식 결정 후 전달 | Gateway·엣지 담당과 협의 |
@@ -200,8 +248,11 @@ curl -X POST localhost:8000/train/rul -H "Content-Type: application/json" -d '{"
 ## 다음 할 일
 
 - [x] RTX 3090 PC에서 합성 run 400개로 ②③⑥ 학습·평가 (결과: `docs/results/2026-10-28_synth400_rtx3090.md`)
-- [ ] 리그 정상·고장 주입 데이터가 나오면 ②③⑥ 재학습·최종 검증
-- [ ] 하드웨어 담당과 확인: INA219 구매, 온도 센서 수정, 부하 중 셀 전압 측정 (SAD 10.4)
+- [x] 리그 실측 데이터로 ②③⑥ 재학습·평가, 부하 측정 판정 추가 (결과: `docs/results/2026-11-11_measured.md`)
+- [ ] 실측으로 학습한 모델을 서버 저장소에 등록
+- [ ] 부하 측정 판정을 OTA 패키지·게이트에 넣기
+- [ ] ② 누설용 점수 (휴지 중 셀 간 전압 기울기)
+- [ ] 하드웨어 담당과 확인: 운전 중에도 주기적으로 부하 측정을 하는지 (부하 측정 판정에 필요)
 - [ ] Ren 데이터 받기 → 사이클별 표 변환기 → ⑤ 실제 학습, ④ 방법 검증
 - [ ] 엣지 담당에게 `edge_ref/`(②③ 추론, OTA 에이전트)와 테스트 벡터 형식 공유
 - [ ] Gateway 담당에게 `docs/API.md`, `docs/openapi.json` 공유

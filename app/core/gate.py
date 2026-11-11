@@ -34,13 +34,14 @@ POLICIES = {
 
 
 def data_kind(manifest: dict) -> str | None:
-    """학습 데이터 종류: measured(리그 실측) / synthetic(합성) / None(알 수 없음, 예전 버전)."""
-    sources = [str(s) for s in ((manifest.get("data_range") or {}).get("sources") or [])]
+    """학습 데이터 종류: measured(리그 실측) / synthetic(합성) / ren 등 공개 데이터 이름 / None(알 수 없음, 예전 버전)."""
+    dr = manifest.get("data_range") or {}
+    sources = [str(s) for s in (dr.get("sources") or [])]
     if any(s.startswith("measured") for s in sources):
         return "measured"
-    if "synthetic" in sources:
+    if "synthetic" in sources or dr.get("dataset") == "synthetic":
         return "synthetic"
-    return None
+    return str(dr["dataset"]) if dr.get("dataset") else None
 
 
 def _better_or_equal(cand, prod, policy):

@@ -8,7 +8,7 @@
 | ② 잔차 + EWMA | 엣지 Pi Zero 2 WH | `pipelines/residual.py` 학습, `edge_ref/residual.py` 추론 | 정상 run (라벨 불필요) |
 | ③ 고장 분류기 | 엣지 Pi Zero 2 WH | `pipelines/classifier.py` 학습(PyTorch), `edge_ref/classifier.py` 추론(numpy) | 라벨 있는 run |
 | ④ 열화 추세 | 서버 | `pipelines/degradation.py` 추정 (학습 없음) | — |
-| ⑤ 잔여 수명 | 서버 | `pipelines/rul.py` (가우시안 프로세스) | Ren SCs (대기 중) |
+| ⑤ 잔여 수명 | 서버 | `pipelines/rul.py` (가우시안 프로세스) | Ren SCs 공개 데이터 (113셀, `scripts/ren_to_cycles.py`로 변환) |
 | ⑥ 오토인코더 | 서버 | `pipelines/anomaly.py` (PyTorch) | 정상 run |
 
 ## 입력 데이터
@@ -86,9 +86,18 @@ g_k = \frac{1/r_k}{\operatorname{mean}_{j \ne k}(1/r_j)}, \quad r_k = \text{상�
 정상 val 창 오차의 99.5 백분위 × 1.1을 넘는 구간을 검토용 의심 구간으로 낸다 (`POST /predict/anomaly`).
 라벨 없이 학습하므로 학습하지 않은 유형의 이상도 잡을 수 있다. 합성 라벨로 AUROC와 종류별 탐지율을 같이 잰다.
 
-### ⑤ 잔여 수명
+### ⑤ 잔여 수명 — Ren 공개 데이터
 
-Ren SCs 데이터를 기다리는 중이다 (`docs/GUIDE.md` ⑤ 참고).
+정전용량이 초기의 85% 아래로 떨어지는 사이클을 수명 끝으로 보고 남은 사이클 수와 95% 구간을 낸다 (가우시안 프로세스 회귀).
+입력은 정전용량 비율, 최근 200사이클 기울기, 내부저항 비율과 기울기, 현재 사이클이다.
+
+- 데이터: figshare "SCs" (113셀, 1.0 V와 2.7 V 사이 정전류 1만 사이클, CC BY 4.0). 원본 xls를 `scripts/ren_to_cycles.py`로 `cycles.csv`(열: `cell_id, cycle, capacitance_f, esr_ohm`)로 바꾼다
+- 수명 끝 85%: 흔히 쓰는 80%는 113개 중 5개만 1만 사이클 안에 도달해서 학습할 수 없다. 88% 이상은 처음 1,000사이클의 빠른 감소를 수명 끝으로 잡는다
+- 1만 사이클 안에 85%에 닿지 않은 셀은 수명 끝을 log10(사이클) 직선으로 외삽해서 학습에 넣는다 (빼면 건강한 셀의 수명을 짧게 본다)
+- 학습·평가: `MODEL_DIR=... python -m scripts.train_rul --cycles <cycles.csv> --register` (셀 단위 5겹 교차검증, 배치 단위 검증, 기준선 비교)
+
+결과: 셀 단위 교차검증 평균 오차 650 사이클 (기준선 1,539와 1,633), 95% 구간 포함률 94.9%. 자세히는 [Ren 결과](results/2026-11-11_ren_rul.md).
+실험실 시험 데이터라 우리 리그 셀에 바로 쓰려면 사이클 정의와 정전용량 기준을 맞추는 보정이 필요하다.
 
 ### 부하 측정 내부저항 판정 — 엣지, 실측에서 추가
 

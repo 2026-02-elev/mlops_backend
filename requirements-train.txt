@@ -4,3 +4,5 @@
 torch>=2.3,<3.0
 # 합성 시나리오 설정 만들기 (scripts/make_synthetic_config.py)
 pyyaml>=6.0
+# Ren 원본(xls)을 ⑤ 입력 cycles.csv로 바꾸기 (scripts/ren_to_cycles.py, 학습 PC에서만)
+xlrd>=2.0,<3.0

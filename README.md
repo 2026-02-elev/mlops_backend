@@ -27,6 +27,22 @@ CellGuard 서버의 MLOps 컨테이너. 학습·재학습, 모델 저장소, 배
 > 리그 1대·팩 1개, 셀 전압 0.8 V 이하, 전류 센서 없음. 라벨은 수집기가 명령한 고장 주입이고 실제 셀 고장을 검증한 라벨은 아니다
 > (측정값에 효과가 보이는 것은 확인함). 이 리그에서 이렇게 동작했다는 결과로만 쓴다.
 
+### ⑤ 잔여 수명 (Ren 공개 데이터, 2026-11-11)
+
+슈퍼커패시터 113개를 1만 사이클 충방전한 공개 데이터(figshare "SCs", CC BY 4.0)로 학습했다. 수명 끝은 정전용량 85%
+(흔히 쓰는 80%는 1만 사이클 안에 5개만 도달). 셀 단위 5겹 교차검증, 같은 표본에서 기준선과 비교했다.
+자세한 내용은 [docs/results/2026-11-11_ren_rul.md](docs/results/2026-11-11_ren_rul.md).
+
+| 평가 | 남은 사이클 평균 오차 | 95% 구간 포함률 |
+| --- | --- | --- |
+| GPR (셀 단위 교차검증) | 650 사이클 | 94.9% |
+| GPR (한 배치를 통째로 빼고 학습) | 1,022 사이클 | 93.9% |
+| 기준선: 최근 기울기 연장 | 1,539 사이클 | - |
+| 기준선: 평균적인 셀 | 1,633 사이클 | - |
+
+1만 사이클 안에 수명 끝에 닿지 않은 건강한 셀에서 수명 끝을 너무 이르게 예측한 비율은 2.6%다.
+실험실 정전류 시험 데이터라 우리 리그 셀에 바로 쓰려면 사이클 정의와 정전용량 기준을 맞추는 보정이 필요하다.
+
 ### 합성 데이터 (400 run, 2026-10-28)
 
 팀 생성기로 만든 합성 데이터라 성능이 아니라 방법 확인용이다. test 56 run, 고장 이벤트 종류별 11\~13개.
@@ -85,7 +101,7 @@ app/
 │   ├── classifier.py     ③ 고장 분류기 학습 (PyTorch) + 테스트 벡터
 │   ├── anomaly.py        ⑥ 오토인코더 학습·의심 구간 찾기 (PyTorch)
 │   ├── degradation.py    ④ 정전용량·내부저항 추정 (전류 없으면 셀 간 상대값)
-│   ├── rul.py            ⑤ 잔여 수명 (가우시안 프로세스, Ren SCs 데이터)
+│   ├── rul.py            ⑤ 잔여 수명 (가우시안 프로세스, Ren SCs 데이터, 셀 단위 교차검증)
 │   ├── calibration.py    팩 보정 (셀 이득, ② pack_normalized 모델용)
 │   ├── load_esr.py       부하 측정 내부저항 판정 학습·평가 (실측)
 │   └── events.py         고장 이벤트 단위 평가 (탐지율, 지연, 오경보, ① TRIP 비교)
@@ -100,12 +116,15 @@ scripts/
 ├── make_synthetic_config.py  AI 학습용 합성 시나리오 설정 (팀 생성기 cg-sim 입력)
 ├── train_all.py          ②③⑥ 학습 + ④ 평가 + 보고서 (GPU PC 오프라인용, 합성·실측 번들 모두)
 ├── upload_models.py      GPU PC에서 학습한 모델을 서버 저장소로 올리기
-└── check_deploy.py       서버에 올린 모델의 테스트 벡터 재현 확인
+├── check_deploy.py       서버에 올린 모델의 테스트 벡터 재현 확인
+├── ren_to_cycles.py      Ren 원본(xls) → ⑤ 입력 cycles.csv (학습 PC용, xlrd 필요)
+└── train_rul.py          ⑤ 학습·교차검증·기준선 비교 + 보고서 (학습 PC용)
 docs/                     가이드, 문제 해결, API 명세 (API.md·openapi.json은 export_api.py가 생성), 결과(results/)
 tests/
 ├── test_api.py           전체 흐름 테스트 (서버)
 ├── test_models.py        모델 코드 단위 테스트
-└── test_measured.py      실측 번들 읽기, 부하 측정 판정, 짧은 창 설정
+├── test_measured.py      실측 번들 읽기, 부하 측정 판정, 짧은 창 설정
+└── test_rul.py           Ren 변환 계산, 수명 끝 찾기와 외삽, ⑤ 교차검증
 .github/workflows/        깃허브에 올리면 자동 테스트
 ```
 
@@ -123,7 +142,7 @@ tests/
 | ② 학습 | `POST /train/residual` | 동작. 고장 탐지율·오경보·① TRIP 비교까지 평가 |
 | ③ 학습 | `POST /train/classifier` | 동작 (PyTorch). OTA 패키지에 테스트 벡터 포함 |
 | ⑥ 학습 | `POST /train/anomaly` | 동작 (PyTorch, 서버 전용) |
-| ⑤ 학습 | `POST /train/rul` | 코드 완료. Ren 데이터가 오면 동작. `"dataset": "synthetic"`으로 코드 확인 가능 |
+| ⑤ 학습 | `POST /train/rul`, 학습 PC는 `scripts/train_rul.py` | 동작. Ren 데이터(`{DATA_DIR}/ren/cycles.csv`)가 있어야 함. `"dataset": "synthetic"`으로 코드 확인 가능 |
 | 실측 학습 | `python -m scripts.train_all --data <번들 폴더>` | 동작 (오프라인). 실측용 설정이 자동으로 붙음 (`docs/AI_MODELS.md`) |
 | 부하 측정 내부저항 판정 | `train_all`로 학습, 모델 이름 `load_esr`로 저장소·게이트·OTA | 동작. 서버에서 바로 학습하는 `/train/load_esr`는 아직 없음 (실측 번들 필요) |
 | 학습 작업 | `GET /train/jobs`, `/train/jobs/{id}` | 동작 |
@@ -170,8 +189,8 @@ tests/
 ### ⑤ 잔여 수명
 
 Ren SCs 데이터를 사이클별 표로 바꾼 `{DATA_DIR}/ren/cycles.csv`(열: `cell_id, cycle, capacitance_f, esr_ohm`)를 읽는다.
-원본 Excel을 이 표로 바꾸는 변환기는 데이터를 받은 뒤 실제 파일 구조를 보고 만든다.
-수명 끝 기준(정전용량 80%)도 Ren 셀이 실제로 어디까지 떨어지는지 보고 정한다.
+원본 xls를 이 표로 바꾸는 변환기는 `scripts/ren_to_cycles.py`다 (원본 15 GB라 학습 PC에서만 다룬다).
+수명 끝 기준은 정전용량 85%다. Ren 셀은 1만 사이클 뒤에도 정전용량 중앙값이 83.4%라 흔히 쓰는 80%로는 학습할 수 없다.
 
 ## 실행
 
@@ -243,7 +262,7 @@ curl -X POST localhost:8000/train/rul -H "Content-Type: application/json" -d '{"
 | --- | --- | --- |
 | 가짜·합성 학습 데이터 (`DATA_SOURCE=demo`, `files`), 실측은 수집기 export 파일 | Gateway → 시계열 DB 조회 | `core/data_client.py`, `core/measured.py` |
 | 피드백·엣지 보고·작업 기록을 파일에 저장 | DB | `core/store.py`, `core/jobs.py` |
-| 판정 임계값, 게이트 기준, ⑤ 수명 끝 기준 | 리그·Ren 데이터로 결정 | `pipelines/residual.py`, `core/gate.py`, `pipelines/rul.py` |
+| 판정 임계값, 게이트 기준 | 리그 데이터로 결정 (⑤ 수명 끝 85%는 Ren 데이터로 정함) | `pipelines/residual.py`, `core/gate.py` |
 | OTA는 pull 방식 기준 구현까지 | pull / push 방식 결정 후 전달 | Gateway·엣지 담당과 협의 |
 
 ## 다음 할 일
@@ -255,7 +274,9 @@ curl -X POST localhost:8000/train/rul -H "Content-Type: application/json" -d '{"
 - [ ] 서버가 읽는 데이터를 demo에서 실측(파일 또는 Gateway)으로 바꾸기 (⑥이 demo 데이터 전체를 의심 구간으로 냄)
 - [ ] ② 누설용 점수 (휴지 중 셀 간 전압 기울기)
 - [ ] 하드웨어 담당과 확인: 운전 중에도 주기적으로 부하 측정을 하는지 (부하 측정 판정에 필요)
-- [ ] Ren 데이터 받기 → 사이클별 표 변환기 → ⑤ 실제 학습, ④ 방법 검증
+- [x] Ren 데이터 받기 → 사이클별 표 변환기 → ⑤ 학습·평가 (결과: `docs/results/2026-11-11_ren_rul.md`)
+- [ ] ⑤ 모델을 서버 저장소에 등록 (lab-pc 저장소에는 등록됨)
+- [ ] ⑤를 리그 셀에 쓰기 위한 보정 (④가 내는 상대 정전용량 추이를 ⑤ 입력 형식으로, 사이클 정의 맞추기)
 - [ ] 엣지 담당에게 `edge_ref/`(②③ 추론, OTA 에이전트)와 테스트 벡터 형식 공유
 - [ ] Gateway 담당에게 `docs/API.md`, `docs/openapi.json` 공유
 - [ ] Gateway·시계열 DB·DB가 정해지면 임시 구현 교체

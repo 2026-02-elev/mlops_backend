@@ -27,9 +27,10 @@ from app.pipelines import anomaly, classifier, degradation, load_esr, residual
 MEASURED_WINDOW = {"window_s": 20, "stride_s": 1, "min_since_onset_s": 5, "event_onset_s": 5}
 SYNTH_WINDOW = {"window_s": classifier.WINDOW_S, "stride_s": classifier.STRIDE_S,
                 "min_since_onset_s": classifier.MIN_SINCE_ONSET_S, "event_onset_s": 30}
-# 실측 기본값: ② 온도는 상승 점수, ③ 클래스 가중치는 제곱근, ⑥ 온도 채널도 창 시작 대비 (app/core/measured.py 참고)
-MEASURED_OPTS = {"temp_mode": "rise", "class_weight": "sqrt", "temp_from_start": True}
-SYNTH_OPTS = {"temp_mode": "level", "class_weight": "balanced", "temp_from_start": False}
+# 실측 기본값: ② 온도는 상승 점수이고 과열을 맡는다 (내부저항 증가는 부하 측정 판정, 누설은 ③),
+# ③ 클래스 가중치는 제곱근, ⑥ 온도 채널도 창 시작 대비 (docs/results/2026-11-11_measured.md 참고)
+MEASURED_OPTS = {"temp_mode": "rise", "class_weight": "sqrt", "temp_from_start": True, "residual_targets": ["heat"]}
+SYNTH_OPTS = {"temp_mode": "level", "class_weight": "balanced", "temp_from_start": False, "residual_targets": None}
 
 
 def _fmt(x, pct=False):
@@ -175,7 +176,8 @@ def main():
 
     t0 = time.time()
     info["residual"] = residual.train_on(runs, use_current=a.use_current, pack_normalized=a.pack_normalized,
-                                         calibration_mode=a.calibration_mode, temp_mode=opts["temp_mode"])
+                                         calibration_mode=a.calibration_mode, temp_mode=opts["temp_mode"],
+                                         target_classes=opts["residual_targets"])
     print(f"② 완료 ({time.time() - t0:.0f}s) val 탐지율 {info['residual']['metrics']['val_event_recall']}")
     if "classifier" not in skip:
         t0 = time.time()
@@ -197,7 +199,7 @@ def main():
 
     if a.register:
         info["registered"] = {}
-        for name in ("residual", "classifier", "anomaly"):
+        for name in ("residual", "classifier", "anomaly", "load_esr"):
             if name not in info:
                 continue
             res = info[name]

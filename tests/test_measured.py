@@ -151,6 +151,13 @@ def test_temp_rise_ignores_constant_offset_and_sees_heating():
     assert st[215:235, 2].max() > 8 and st[215:235, [0, 1, 3]].max() < 4
 
 
+def test_target_recall_counts_only_assigned_faults():
+    summ = {"esr": {"events": 4, "detected": 0}, "leak": {"events": 2, "detected": 0},
+            "heat": {"events": 4, "detected": 4}, "all": {"recall": 0.4}}
+    assert residual.target_recall(summ) == 0.4
+    assert residual.target_recall(summ, ["heat"]) == 1.0
+
+
 def test_residual_fit_rise_mode_fields(tmp_path):
     runs = measured.read_bundle(_write_bundle(tmp_path))["runs"]
     m = residual.fit([r for r in runs if not r["label"].any()], [], False, temp_mode="rise")

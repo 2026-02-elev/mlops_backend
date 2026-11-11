@@ -13,7 +13,7 @@ import os
 import urllib.error
 import urllib.request
 
-NAMES = ["residual", "classifier", "anomaly", "rul"]
+NAMES = ["residual", "classifier", "anomaly", "rul", "load_esr"]
 
 
 def main():

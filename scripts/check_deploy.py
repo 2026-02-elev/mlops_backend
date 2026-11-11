@@ -1,4 +1,4 @@
-"""운영 모델 배포 확인: ②③은 엣지 OTA 에이전트로 받아 테스트 벡터까지 검증하고, ⑥은 의심 구간을 한 번 뽑아본다.
+"""운영 모델 배포 확인: ②③과 부하 측정 판정은 엣지 OTA 에이전트로 받아 테스트 벡터까지 검증하고, ⑥은 의심 구간을 한 번 뽑아본다.
 
     docker compose exec mlops python -m scripts.check_deploy
 
@@ -16,7 +16,7 @@ SERVER = "http://localhost:8000"
 def main():
     http = UrllibHttp(SERVER)
     with tempfile.TemporaryDirectory() as root:
-        for name in ("residual", "classifier"):
+        for name in ("residual", "classifier", "load_esr"):
             agent = OtaAgent(http, "pack-check", f"{root}/{name}", model_name=name)
             print(f"{name}:", json.dumps(agent.check_and_apply(), ensure_ascii=False))
     req = urllib.request.Request(SERVER + "/predict/anomaly", data=b"{}", method="POST",

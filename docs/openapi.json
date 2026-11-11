@@ -95,7 +95,8 @@
                 "classifier",
                 "degradation",
                 "rul",
-                "anomaly"
+                "anomaly",
+                "load_esr"
               ],
               "type": "string",
               "title": "Name"
@@ -429,7 +430,8 @@
                 "classifier",
                 "degradation",
                 "rul",
-                "anomaly"
+                "anomaly",
+                "load_esr"
               ],
               "type": "string",
               "title": "Model"
@@ -1230,6 +1232,18 @@
             "title": "Forced",
             "description": "게이트 탈락인데 사람이 강제로 승격했는지",
             "default": false
+          },
+          "note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Note",
+            "description": "참고 사항. 학습 데이터 종류가 운영 버전과 달라 비교를 건너뛴 경우 등"
           }
         },
         "type": "object",

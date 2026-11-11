@@ -70,7 +70,7 @@ def summarize(runs: list[dict], alarms: list[np.ndarray], per_cell: bool = True)
     for name, s in by.items():
         tot += s["events"]
         hit += s["detected"]
-        out[name] = {"events": s["events"],
+        out[name] = {"events": s["events"], "detected": s["detected"],
                      "recall": round(s["detected"] / s["events"], 3) if s["events"] else None,
                      "mean_delay_s": round(float(np.mean(s["delays"])), 1) if s["delays"] else None}
     out["all"] = {"events": tot, "recall": round(hit / tot, 3) if tot else None}

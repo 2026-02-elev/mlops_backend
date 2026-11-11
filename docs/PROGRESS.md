@@ -20,7 +20,7 @@
 | 테스트 | 30개 통과 (Docker 컨테이너, 2026-10-28) |
 | 모델 가져오기 | `POST /models/{name}/import` + `scripts/upload_models.py`. GPU PC에서 학습한 모델을 서버 저장소로 |
 | 팩 보정 | `POST /packs/{pack_id}/calibrate`, `GET /packs/{pack_id}/calibration`, 엣지 `OtaAgent.update_calibration()`. ② `pack_normalized` 모델 |
-| 서버 운영 모델 (노트북 Docker) | 3090에서 학습한 ② v3, ③ v1, ⑥ v1. ②③은 OTA 테스트 벡터가 서버 환경에서도 그대로 재현됨 (`scripts/check_deploy.py`) |
+| 서버 운영 모델 (노트북 Docker) | 실측으로 학습한 ② v4, ③ v2, ⑥ v2, 부하 측정 판정 `load_esr` v1 (2026-11-11, 3090 학습 → `upload_models.py`). ②③·부하 판정은 OTA 테스트 벡터가 서버 환경에서도 그대로 재현됨 (`scripts/check_deploy.py`). 이전 합성 모델은 ② v3, ③ v1, ⑥ v1 |
 | SAD 문서 | `CloudAIoT/팀프로젝트_CellGuard/소프트웨어_아키텍처_명세서_CellGuard_v0.2.docx` (2026-11-02 제출본) |
 | 실측 데이터 | 수집기 export 번들(2026-11-10, 14세션 22시간). `app/core/measured.py`로 읽고 `train_all --data <번들>`로 학습. 부하 측정 내부저항 판정 추가 |
 
@@ -125,9 +125,9 @@ hardware, docs, arudino-firmware, data-collector, data-generator (하드웨어 �
 ## 다음 할 일
 
 1. (완료 2026-10-28) RTX 3090 PC에서 합성 run 400개로 ②③⑥ 학습·평가. (완료 2026-10-30) `--use-current`, `--vary-cells` 비교, ② 팩 보정. 다음은 ③ 큰 모델(1D-CNN 등) 비교
-2. 서버가 학습 때와 같은 종류의 데이터를 읽게 하기. 지금 서버는 `DATA_SOURCE=demo`(작은 가짜 데이터)라 합성 데이터로 학습한 ⑥이 모든 구간을 의심 구간으로 낸다 (데이터가 학습 분포와 달라서 생기는 정상적인 반응). 합성 test run을 `TELEMETRY_DIR`에 두고 `DATA_SOURCE=files`로 바꾸거나 Gateway 연동 후 실측으로
-3. (1차 완료 2026-11-11) 리그 데이터로 재학습·평가. 남은 것: ② 휴지 중 셀 간 전압 기울기 점수(누설), 부하 측정 판정을 엣지 OTA 패키지·게이트에 넣기,
-   실측 모델 서버 저장소 등록, 수집기 1.3.3·펌웨어 0.1.9 코드가 GitHub에 올라오면 입력 형식 재확인
+2. 서버가 학습 때와 같은 종류의 데이터를 읽게 하기. 지금 서버는 `DATA_SOURCE=demo`(작은 가짜 데이터)라 실측으로 학습한 ⑥ v2가 모든 구간을 의심 구간으로 낸다 (데이터가 학습 분포와 달라서 생기는 정상적인 반응). 실측 번들을 읽는 `DATA_SOURCE`를 추가하거나 Gateway 연동 후 실측으로
+3. (완료 2026-11-11) 리그 데이터로 재학습·평가, 서버 저장소 등록, 부하 측정 판정 OTA·게이트 연결.
+   남은 것: ② 휴지 중 셀 간 전압 기울기 점수(누설), 수집기 1.3.3·펌웨어 0.1.9 코드가 GitHub에 올라오면 입력 형식 재확인
 4. Ren 데이터 받기 → ⑤ 학습 (허락 후)
 5. 엣지 담당에게 `edge_ref/`, Gateway 담당에게 `docs/API.md` 공유
 

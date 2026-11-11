@@ -125,7 +125,7 @@ tests/
 | ⑥ 학습 | `POST /train/anomaly` | 동작 (PyTorch, 서버 전용) |
 | ⑤ 학습 | `POST /train/rul` | 코드 완료. Ren 데이터가 오면 동작. `"dataset": "synthetic"`으로 코드 확인 가능 |
 | 실측 학습 | `python -m scripts.train_all --data <번들 폴더>` | 동작 (오프라인). 실측용 설정이 자동으로 붙음 (`docs/AI_MODELS.md`) |
-| 부하 측정 내부저항 판정 | `train_all` 안에서 학습·평가 | 학습·평가 동작. 서버 API, OTA 패키지, 게이트 연결은 아직 |
+| 부하 측정 내부저항 판정 | `train_all`로 학습, 모델 이름 `load_esr`로 저장소·게이트·OTA | 동작. 서버에서 바로 학습하는 `/train/load_esr`는 아직 없음 (실측 번들 필요) |
 | 학습 작업 | `GET /train/jobs`, `/train/jobs/{id}` | 동작 |
 | ④ 열화 추세 | `POST /predict/degradation` | 동작 (전류 없으면 셀 간 상대 정전용량) |
 | ⑤ 잔여 수명 예측 | `POST /predict/rul` | 동작 (운영 중인 ⑤ 모델 필요) |
@@ -147,6 +147,7 @@ tests/
 
 새 버전은 **지금 운영 버전보다 같거나 나을 때만** 운영으로 올라간다. 절대 기준(너무 나쁘면 무조건 탈락)도 있다.
 판정 결과는 manifest의 `gate`에 남는다. 정책은 `core/gate.py`의 `POLICIES`.
+운영 버전과 학습 데이터 종류(합성 / 실측)가 다르면 지표를 직접 비교할 수 없어서, 비교는 건너뛰고 절대 기준만 본다 (`gate.note`에 기록).
 
 ### OTA 패키지와 엣지 검증
 
@@ -154,7 +155,7 @@ tests/
 
 1. 패키지 체크섬을 응답 헤더 `X-Package-SHA256`과 비교한다 (전송 중 손상)
 2. 파일별 체크섬을 `manifest["files"]`와 비교한다
-3. `test_vectors.json`의 입력을 자기 추론 코드에 넣어 기대 출력과 비교한다 (학습-서빙 불일치)
+3. `test_vectors.json`의 입력을 자기 추론 코드(②③, 부하 측정 판정)에 넣어 기대 출력과 비교한다 (학습-서빙 불일치)
 
 셋 다 통과할 때만 적용하고, 지금 버전은 `previous`로 보관한다. 결과는 `POST /edge/versions`로 보고한다.
 보고 상태: `applied`(적용) / `failed`(검증 실패, 지금 버전 유지) / `rolled_back`(되돌림, version은 되돌린 뒤 버전).
@@ -249,8 +250,9 @@ curl -X POST localhost:8000/train/rul -H "Content-Type: application/json" -d '{"
 
 - [x] RTX 3090 PC에서 합성 run 400개로 ②③⑥ 학습·평가 (결과: `docs/results/2026-10-28_synth400_rtx3090.md`)
 - [x] 리그 실측 데이터로 ②③⑥ 재학습·평가, 부하 측정 판정 추가 (결과: `docs/results/2026-11-11_measured.md`)
-- [ ] 실측으로 학습한 모델을 서버 저장소에 등록
-- [ ] 부하 측정 판정을 OTA 패키지·게이트에 넣기
+- [x] 실측으로 학습한 모델을 서버 저장소에 등록 (② v4, ③ v2, ⑥ v2, 부하 측정 판정 v1, 엣지 테스트 벡터 재현 확인)
+- [x] 부하 측정 판정을 OTA 패키지·게이트에 넣기
+- [ ] 서버가 읽는 데이터를 demo에서 실측(파일 또는 Gateway)으로 바꾸기 (⑥이 demo 데이터 전체를 의심 구간으로 냄)
 - [ ] ② 누설용 점수 (휴지 중 셀 간 전압 기울기)
 - [ ] 하드웨어 담당과 확인: 운전 중에도 주기적으로 부하 측정을 하는지 (부하 측정 판정에 필요)
 - [ ] Ren 데이터 받기 → 사이클별 표 변환기 → ⑤ 실제 학습, ④ 방법 검증

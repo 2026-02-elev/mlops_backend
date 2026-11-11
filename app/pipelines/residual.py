@@ -147,8 +147,17 @@ def _max_normal_score(model, runs):
     return best
 
 
-def calibrate(model: dict, val_normal, val_fault) -> tuple[dict, list]:
-    """λ와 임계값을 고른다. 오경보가 나지 않는 임계값에서 val 고장 탐지율이 가장 높은 λ."""
+def target_recall(summ: dict, target_classes=None):
+    """②가 맡은 고장 종류만의 이벤트 탐지율. target_classes가 없으면 전체."""
+    if not target_classes:
+        return summ["all"]["recall"]
+    n = sum(summ[c]["events"] for c in target_classes)
+    hit = sum(summ[c]["detected"] for c in target_classes)
+    return round(hit / n, 3) if n else None
+
+
+def calibrate(model: dict, val_normal, val_fault, target_classes=None) -> tuple[dict, list]:
+    """λ와 임계값을 고른다. 오경보가 나지 않는 임계값에서 val 고장(맡은 종류) 탐지율이 가장 높은 λ."""
     trials = []
     for lam in LAMBDAS:
         for lam_slow in LAMBDAS_SLOW:
@@ -156,9 +165,10 @@ def calibrate(model: dict, val_normal, val_fault) -> tuple[dict, list]:
             m["threshold"] = round(max(MIN_THRESHOLD, THRESHOLD_MARGIN * _max_normal_score(m, val_normal)), 3)
             alarms = [_alarm(m, r) for r in val_fault]
             summ = events.summarize(val_fault, alarms)
-            delays = [v["mean_delay_s"] for k, v in summ.items() if k != "all" and v["mean_delay_s"] is not None]
+            delays = [v["mean_delay_s"] for k, v in summ.items()
+                      if k != "all" and (not target_classes or k in target_classes) and v["mean_delay_s"] is not None]
             trials.append({"ewma_lambda": lam, "ewma_lambda_slow": lam_slow, "threshold": m["threshold"],
-                           "val_recall": summ["all"]["recall"],
+                           "val_recall": target_recall(summ, target_classes),
                            "val_mean_delay_s": round(float(np.mean(delays)), 1) if delays else None})
     best = max(trials, key=lambda x: ((x["val_recall"] or 0), -(x["val_mean_delay_s"] or 1e9)))
     return {**model, "ewma_lambda": best["ewma_lambda"], "ewma_lambda_slow": best["ewma_lambda_slow"],
@@ -198,8 +208,10 @@ def test_vectors(model: dict, run: dict) -> dict:
 
 
 def train_on(runs: list[dict], use_current: bool = False, pack_normalized: bool = False,
-             calibration_mode: str = "estimated", temp_mode: str = "level") -> dict:
-    """pack_normalized면 run마다 팩 보정을 붙여서(calibration_mode: estimated / oracle) 학습·평가한다."""
+             calibration_mode: str = "estimated", temp_mode: str = "level", target_classes=None) -> dict:
+    """pack_normalized면 run마다 팩 보정을 붙여서(calibration_mode: estimated / oracle) 학습·평가한다.
+    target_classes: ②가 맡는 고장 종류 (예: 실측은 ["heat"]. 내부저항 증가는 부하 측정 판정, 누설은 ③이 맡음).
+    λ 선택과 게이트 지표(val_event_recall)를 이 종류로만 계산한다. 없으면 전체."""
     by = {s: [r for r in runs if r["split"] == s] for s in ("train", "val", "test")}
     normal = {s: [r for r in rs if r["label"] is None or not r["label"].any()] for s, rs in by.items()}
     fault = {s: [r for r in rs if r["label"] is not None and r["label"].any()] for s, rs in by.items()}
@@ -207,7 +219,7 @@ def train_on(runs: list[dict], use_current: bool = False, pack_normalized: bool 
         raise ValueError("use_current=true인데 학습 데이터에 팩 전류가 없음")
     cal_counts = pack_calibration.attach(runs, calibration_mode) if pack_normalized else None
     model = fit(normal["train"], normal["val"], use_current, pack_normalized, temp_mode)
-    model, trials = calibrate(model, normal["val"] or normal["train"], fault["val"])
+    model, trials = calibrate(model, normal["val"] or normal["train"], fault["val"], target_classes)
     rv, xv, yv = _stack([row for run in normal["val"] for row in design(run, use_current, pack_normalized)])
     rmse = np.sqrt(np.mean((yv - np.einsum("ncf,ncf->nc", xv, np.asarray(model["coef"])[rv])) ** 2, axis=0)) * 1000 \
         if len(rv) else np.zeros(4)
@@ -215,7 +227,9 @@ def train_on(runs: list[dict], use_current: bool = False, pack_normalized: bool 
     val = evaluate(model, by["val"])
     metrics = {
         "val_rmse_mv": rmse.round(4).tolist(), "val_rmse_mv_max": round(float(rmse.max()), 4),
-        "val_event_recall": val["residual"]["all"]["recall"], "val_false_alarms_per_h": val["false_alarms_per_h"],
+        "val_event_recall": target_recall(val["residual"], target_classes),
+        "val_event_recall_all": val["residual"]["all"]["recall"], "target_classes": target_classes or "all",
+        "val_false_alarms_per_h": val["false_alarms_per_h"],
         "test": test, "lambda_search": trials,
         "pack_calibration": None if cal_counts is None else {"mode": calibration_mode, **cal_counts},
         "n_runs": {s: len(v) for s, v in by.items()},

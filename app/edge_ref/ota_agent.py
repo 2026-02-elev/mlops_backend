@@ -27,9 +27,11 @@ from pathlib import Path
 import numpy as np
 
 from app.edge_ref.classifier import FaultClassifier
+from app.edge_ref.load_check import LoadEsrCheck
 from app.edge_ref.residual import ResidualScorer
 
-RUNNERS = {"residual": ResidualScorer, "classifier": FaultClassifier}   # 모델 이름 → 엣지 추론 코드
+# 모델 이름 → 엣지 추론 코드. ②③은 1초 측정을 update()로, 부하 측정 판정은 부하 측정 한 번을 check()로 받는다
+RUNNERS = {"residual": ResidualScorer, "classifier": FaultClassifier, "load_esr": LoadEsrCheck}
 
 
 def as_step(inp: dict) -> dict:
@@ -78,7 +80,7 @@ class OtaAgent:
         self.pack_id = pack_id
         self.model_name = model_name
         self.root = Path(root)
-        # 엣지의 실제 추론 코드. 테스트 벡터로 이걸 검증한다 (② ResidualScorer, ③ FaultClassifier)
+        # 엣지의 실제 추론 코드. 테스트 벡터로 이걸 검증한다 (② ResidualScorer, ③ FaultClassifier, LoadEsrCheck)
         self.scorer_factory = scorer_factory or RUNNERS[model_name]
 
     @property
@@ -125,7 +127,11 @@ class OtaAgent:
         runner = self.scorer_factory(model, cal) if cal is not None else self.scorer_factory(model)
         tol = vectors["tolerance"]
         for i, step in enumerate(vectors["steps"]):
-            out = runner.update(as_step(step["input"]))
+            inp = step["input"]
+            if hasattr(runner, "check"):      # 부하 측정 판정: {"v_rest", "v_load"} 한 쌍씩
+                out = runner.check(inp["v_rest"], inp["v_load"])
+            else:
+                out = runner.update(as_step(inp))
             expected = step["expected"]
             if expected is None:          # 아직 출력이 없어야 하는 줄 (③은 창이 찰 때까지 None)
                 if out is not None:

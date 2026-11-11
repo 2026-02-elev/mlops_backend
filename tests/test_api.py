@@ -352,6 +352,59 @@ def test_ota_agent_applies_rejects_and_rolls_back(client, tmp_path):
     assert [r["status"] for r in body["history"]] == ["applied", "failed", "failed", "applied", "rolled_back"]
 
 
+def _load_tests(rng, splits=("train", "val", "test"), cycles=20):
+    """부하 측정 쌍 예시: 정상 부하는 네 셀이 같이 50 mV 떨어지고, 내부저항 주입 셀은 60 mV 더 떨어진다."""
+    out = []
+    for split in splits:
+        for c in range(cycles):
+            for label in (0, c % 4 + 1):
+                v_rest = 0.5 + rng.normal(0, 0.003, 4)
+                drop = 0.05 + rng.normal(0, 0.002, 4)
+                if label:
+                    drop[label - 1] += 0.06
+                out.append({"session_id": split, "split": split, "cycle_id": c, "phase": "x", "label": label,
+                            "v_rest": v_rest.tolist(), "v_load": (v_rest - drop).tolist()})
+    return out
+
+
+def test_load_esr_package_passes_gate_and_edge_verification(client, tmp_path):
+    from app.core import registry
+    from app.edge_ref.ota_agent import OtaAgent
+    from app.pipelines import load_esr
+
+    res = load_esr.train_on(_load_tests(np.random.default_rng(0)))
+    v = registry.register("load_esr", res["model"], res["metrics"], res["input_spec"], res["data_range"],
+                          res["extra_files"])["version"]
+    r = client.post(f"/models/load_esr/{v}/promote")
+    assert r.status_code == 200, r.text
+    edge = OtaAgent(ClientHttp(client), "pack-01", tmp_path / "edge", model_name="load_esr")
+    out = edge.check_and_apply()
+    assert out["action"] == "applied", out
+    chk = edge.load_scorer()
+    o = chk.check([0.5] * 4, [0.45, 0.45, 0.39, 0.45])                # 셀 3만 60 mV 더 떨어짐
+    assert o["valid"] and o["cell"] == 3
+
+
+def test_gate_compares_only_with_same_data_kind(client):
+    """합성으로 학습한 운영 버전과 실측으로 학습한 후보는 지표를 직접 비교하지 않는다 (절대 기준만)."""
+    from app.core import gate, registry
+
+    def reg(f1, sources):
+        return registry.register("classifier", {"type": "mlp_classifier"}, metrics={"val_macro_f1": f1},
+                                 data_range={"sources": sources})["version"]
+
+    v1 = reg(0.83, ["synthetic"])
+    registry.promote("classifier", v1)
+    v2 = reg(0.64, ["measured_fault_injection", "measured_normal"])
+    d = gate.evaluate("classifier", v2)
+    assert d["passed"] and d["note"] and "measured" in d["note"]
+    registry.promote("classifier", v2)
+    v3 = reg(0.60, ["measured_normal"])                                # 같은 실측끼리는 비교한다
+    assert not gate.evaluate("classifier", v3)["passed"]
+    v4 = reg(0.40, ["synthetic"])                                      # 종류가 달라도 절대 기준(0.5)은 지킨다
+    assert not gate.evaluate("classifier", v4)["passed"]
+
+
 # ---- 모니터링과 자동 재학습 ----
 
 def test_monitoring_reports_no_drift_on_training_like_data(client):

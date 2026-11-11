@@ -95,6 +95,8 @@ Ren SCs 데이터를 기다리는 중이다 (`docs/GUIDE.md` ⑤ 참고).
 내부저항 증가는 전류가 흐를 때만 보인다. 실측 1초 텔레메트리는 대부분 휴지라 ②③으로는 거의 안 잡힌다.
 Nano가 짧게 건 부하 중 셀 전압(CGP)과 직전 휴지 전압(CGT)의 차이를 셀끼리 비교한다 (`app/edge_ref/load_check.py`).
 정상 부하의 셀별 평균·표준편차로 정규화한 z가 임계값(최소 4)을 넘으면 그 셀을 의심한다. 학습은 `app/pipelines/load_esr.py`.
+저장소·게이트·OTA에서는 모델 이름 `load_esr`이다. 게이트: val 내부저항 주입 cycle 탐지율 0.5 이상, 정상 부하 경보 비율 5% 이하.
+엣지 OTA 에이전트는 테스트 벡터의 `{v_rest, v_load}`를 `LoadEsrCheck.check()`에 넣어 검증한다.
 
 ## 실측 데이터로 학습하기
 
@@ -107,6 +109,19 @@ python -m scripts.train_all --data <번들 폴더> --out reports
 
 번들이면 실측 기본값이 자동으로 붙는다: ② 온도 `temp_mode=rise`, ③⑥ 창 20초·간격 1초, ③ 클래스 가중치 `sqrt`,
 ⑥ 온도 채널도 창 시작 대비, 부하 측정 내부저항 판정과 ④ 반복성. 이유와 결과는 [실측 결과](results/2026-11-11_measured.md).
+
+②는 실측에서 과열을 맡으므로(내부저항 증가는 부하 측정 판정, 누설은 ③) λ 선택과 게이트 지표 `val_event_recall`을 과열 이벤트로만 계산한다
+(`target_classes`, 전체 탐지율은 `val_event_recall_all`에 따로 남김).
+
+서버로 올리기:
+
+```bash
+MODEL_DIR=models_measured python -m scripts.train_all --data <번들 폴더> --register --promote   # GPU PC
+python -m scripts.upload_models --model-dir models_measured --server http://<서버>:8000 --promote
+python -m scripts.check_deploy                                                                  # 서버에서 엣지 검증 재현
+```
+
+서버의 운영 버전이 합성 데이터로 학습한 것이면, 게이트는 지표를 직접 비교하지 않고 절대 기준만 본다 (`gate.note`).
 
 ## 학습 데이터 만들기 (합성)
 

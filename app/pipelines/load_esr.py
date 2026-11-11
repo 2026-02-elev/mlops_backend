@@ -76,5 +76,5 @@ def train_on(tests: list[dict]) -> dict:
                "val": val, "test": test, "n_tests": {s: len(v) for s, v in by.items()}}
     return {"model": model, "metrics": metrics,
             "input_spec": {"cells": 4, "record": "CGP 부하 측정 + 직전 휴지 CGT", "channels": ["v_rest", "v_load"]},
-            "data_range": {"load_tests": len(tests)},
+            "data_range": {"load_tests": len(tests), "sources": ["measured_fault_injection", "measured_normal"]},
             "extra_files": {"test_vectors.json": test_vectors(model, by["test"] or by["val"] or by["train"])}}

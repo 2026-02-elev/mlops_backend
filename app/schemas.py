@@ -4,7 +4,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-ModelName = Literal["residual", "classifier", "degradation", "rul", "anomaly"]
+ModelName = Literal["residual", "classifier", "degradation", "rul", "anomaly", "load_esr"]
 Stage = Literal["draft", "production", "archived"]
 
 
@@ -18,6 +18,7 @@ class GateDecision(BaseModel):
     reasons: list[str] = Field([], description="탈락 이유. 통과면 빈 목록")
     evaluated_at: str
     forced: bool = Field(False, description="게이트 탈락인데 사람이 강제로 승격했는지")
+    note: str | None = Field(None, description="참고 사항. 학습 데이터 종류가 운영 버전과 달라 비교를 건너뛴 경우 등")
 
 
 class Manifest(BaseModel):

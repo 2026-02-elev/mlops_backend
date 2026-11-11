@@ -113,6 +113,7 @@
 | `reasons` | list[string] |  | 탈락 이유. 통과면 빈 목록 |
 | `evaluated_at` | string | 예 |  |
 | `forced` | boolean |  | 게이트 탈락인데 사람이 강제로 승격했는지 |
+| `note` | string / null |  | 참고 사항. 학습 데이터 종류가 운영 버전과 달라 비교를 건너뛴 경우 등 |
 
 ### Manifest
 

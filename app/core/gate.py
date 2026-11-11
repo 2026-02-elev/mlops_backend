@@ -9,6 +9,9 @@
 
 판정 결과는 후보 버전의 manifest["gate"]에 기록해서 나중에 왜 승격됐는지 추적할 수 있게 한다.
 기준값은 합성 데이터 기준으로 잡은 자리값이라 리그 데이터가 나오면 다시 정한다.
+
+운영 버전과 학습 데이터 종류(합성 / 실측)가 다르면 지표를 직접 비교할 수 없다 (예: 합성 val F1과 실측 val F1).
+이때는 운영 버전과의 비교를 건너뛰고 절대 기준과 constraints만 보며, 그 사실을 decision["note"]에 남긴다.
 """
 from datetime import datetime, timezone
 
@@ -20,11 +23,24 @@ POLICIES = {
                  "constraints": {"val_false_alarms_per_h": ("<=", 1.0)}},
     # ③ 고장 분류기: val 창 단위 매크로 F1
     "classifier": {"metric": "val_macro_f1", "lower_is_better": False, "limit": 0.5, "min_improvement": 0.0},
+    # 부하 측정 내부저항 판정: val 내부저항 주입 cycle 탐지율. 정상 부하 측정의 경보 비율은 5% 이하
+    "load_esr": {"metric": "val_event_recall", "lower_is_better": False, "limit": 0.5, "min_improvement": 0.0,
+                 "constraints": {"val_false_alarm_rate": ("<=", 0.05)}},
     # ⑥ 오토인코더: val 정상/고장 창 구분 AUROC
     "anomaly": {"metric": "val_auroc", "lower_is_better": False, "limit": 0.6, "min_improvement": 0.0},
     # ⑤ 잔여 수명: 검증 셀의 평균 절대 오차(사이클). 절대 기준은 Ren 데이터를 보고 정한다
     "rul": {"metric": "val_mae_cycles", "lower_is_better": True, "limit": None, "min_improvement": 0.0},
 }
+
+
+def data_kind(manifest: dict) -> str | None:
+    """학습 데이터 종류: measured(리그 실측) / synthetic(합성) / None(알 수 없음, 예전 버전)."""
+    sources = [str(s) for s in ((manifest.get("data_range") or {}).get("sources") or [])]
+    if any(s.startswith("measured") for s in sources):
+        return "measured"
+    if "synthetic" in sources:
+        return "synthetic"
+    return None
 
 
 def _better_or_equal(cand, prod, policy):
@@ -77,7 +93,11 @@ def evaluate(name: str, version: str) -> dict:
     if production is not None and production["version"] != version:
         prod_score = production["metrics"].get(metric)
         decision["production_score"] = prod_score
-        if cand_score is not None and prod_score is not None and not _better_or_equal(cand_score, prod_score, policy):
+        ck, pk = data_kind(candidate), data_kind(production)
+        if ck and pk and ck != pk:
+            decision["note"] = (f"학습 데이터 종류가 바뀜 (운영 {pk} → 후보 {ck}). "
+                                f"지표를 직접 비교할 수 없어 절대 기준만 봄")
+        elif cand_score is not None and prod_score is not None and not _better_or_equal(cand_score, prod_score, policy):
             decision["reasons"].append(f"운영 버전 {production['version']}({prod_score})보다 낫지 않음")
 
     decision["passed"] = not decision["reasons"]

@@ -17,7 +17,11 @@
     점수   = |ewma| / sqrt(λ / (2-λ))      정상일 때 표준편차가 1이 되도록 맞춘 값
     빠른 EWMA(λ)는 내부저항 삽입 같은 급변을, 느린 EWMA(λ_slow, 선택)는 누설처럼 천천히 쌓이는 편차를 본다.
     전압 점수는 둘 중 큰 값이다.
-    온도가 유효하면 (셀 온도 - 다른 셀 평균 온도)도 같은 방식으로 점수를 내고, 둘 중 큰 값을 쓴다.
+    온도가 유효하면 (셀 온도 - 다른 셀 평균 온도)도 점수를 내고, 둘 중 큰 값을 쓴다. 방식은 모델의 temp_mode:
+      level (기본, 합성 데이터용)  편차 그대로 같은 EWMA 점수. 편차가 1초마다 독립인 잡음일 때 맞다
+      rise  (실측용)               실측은 셀 간 온도 차가 오래 유지되어(1초 자기상관 0.98) level 점수가 정상에서도 커진다.
+                                   느린 기준선(λ_base, 약 5분)을 빼서 "최근 상승"만 보고, 짧은 EWMA(λ_fast)로 다듬은
+                                   값을 그대로 점수로 쓴다. 과열은 온도가 오르는 고장이므로 상승(양수)만 본다
     이상   = 점수 > 임계값
 측정이 비거나(전압 null) 2초 넘게 끊기면 직전 값을 버리고 다시 시작한다. EWMA는 유지한다.
 """
@@ -42,6 +46,18 @@ def step_from_record(rec: dict) -> dict:
     ok_i = i is not None and rec.get("current_quality", "VALID") == "VALID"
     return {"t": float(rec.get("t_sim_s", 0.0)), "v": v, "i": float(i) if ok_i else np.nan, "temp": temp,
             "charge": bool(rec.get("charge_commanded")), "discharge": bool(rec.get("discharge_commanded"))}
+
+
+def temp_deviation(temp: np.ndarray) -> np.ndarray:
+    """(셀 온도 - 유효한 다른 셀 평균 온도). 유효한 셀이 3개 미만이면 모두 NaN."""
+    temp = np.asarray(temp, dtype=float)
+    ok = np.isfinite(temp)
+    out = np.full(len(temp), np.nan)
+    if ok.sum() < 3:
+        return out
+    for k in np.flatnonzero(ok):
+        out[k] = temp[k] - temp[ok & (np.arange(len(temp)) != k)].mean()
+    return out
 
 
 def features(dv: np.ndarray, v_prev: np.ndarray, i: float, di: float, use_current: bool) -> np.ndarray:
@@ -73,6 +89,10 @@ class ResidualScorer:
         self.use_current = bool(model.get("use_current", False))
         self.temp_std = None if model.get("temp_std_c") is None else np.asarray(model["temp_std_c"], dtype=float)
         self.temp_offset = np.asarray(model.get("temp_offset_c") or [0.0] * self.coef.shape[1], dtype=float)
+        self.temp_mode = model.get("temp_mode", "level")
+        self.temp_lam_base = float(model.get("temp_base_lambda", 1 / 300))
+        self.temp_lam_fast = float(model.get("temp_fast_lambda", 0.2))
+        self.temp_base = np.full(self.coef.shape[1], np.nan)
         self.lam = float(model["ewma_lambda"])
         self.lam_slow = None if model.get("ewma_lambda_slow") is None else float(model["ewma_lambda_slow"])
         self.threshold = float(model["threshold"])
@@ -89,7 +109,7 @@ class ResidualScorer:
         sv = np.abs(self.ewma_v) / self.norm
         if self.lam_slow is not None:
             sv = np.maximum(sv, np.abs(self.ewma_slow) / self.norm_slow)
-        st = np.abs(self.ewma_t) / self.norm
+        st = self.ewma_t.copy() if self.temp_mode == "rise" else np.abs(self.ewma_t) / self.norm
         score = np.maximum(sv, st)
         return {"valid": valid, "regime": reg,
                 "dv_hat": np.zeros(n) if dv_hat is None else dv_hat,
@@ -101,6 +121,15 @@ class ResidualScorer:
             return
         ok = ~np.isnan(temp)
         if ok.sum() < 3:
+            return
+        if self.temp_mode == "rise":
+            dev = temp_deviation(temp)
+            okd = np.isfinite(dev)
+            self.temp_base = np.where(okd & np.isnan(self.temp_base), dev, self.temp_base)
+            zt = np.where(okd, np.clip((dev - self.temp_base) / self.temp_std, 0.0, Z_CLIP), 0.0)
+            self.temp_base = np.where(okd, (1 - self.temp_lam_base) * self.temp_base + self.temp_lam_base * dev,
+                                      self.temp_base)
+            self.ewma_t = np.where(okd, (1 - self.temp_lam_fast) * self.ewma_t + self.temp_lam_fast * zt, self.ewma_t)
             return
         zt = np.zeros(len(temp))
         for k in np.flatnonzero(ok):

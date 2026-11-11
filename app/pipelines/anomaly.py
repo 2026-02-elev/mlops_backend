@@ -48,23 +48,35 @@ def channels(run: dict, use_temp: bool) -> np.ndarray:
     return np.concatenate(cols, axis=1)
 
 
-def windows(run: dict, use_temp: bool, stride: int = STRIDE_S):
-    """(창 (N, W, C), 끝 인덱스 (N,), 라벨 (N,) = 창 마지막 30초에 고장이 있었는지)."""
+def windows(run: dict, use_temp: bool, stride: int = STRIDE_S, window_s: int = WINDOW_S,
+            temp_from_start: bool = False):
+    """(창 (N, W, C), 끝 인덱스 (N,), 라벨 (N,) = 창 마지막 min(30, W/2)초에 고장이 있었는지).
+    그 구간에 애매한 시점(주입 직후 등)이 있으면 라벨 -1 (평가에서 뺀다).
+    temp_from_start면 온도 채널도 창 시작 대비 변화로 바꾼다 (실측처럼 셀 간 온도 차가 오래 유지될 때)."""
     x = channels(run, use_temp)
     ok = telemetry.usable(run)
+    tail = min(30, window_s // 2)
+    amb = run.get("ambiguous")
     W, ends, labels = [], [], []
-    for e in range(WINDOW_S - 1, len(x), stride):
-        w = x[e - WINDOW_S + 1:e + 1].copy()
-        if np.isnan(w[:, :4]).mean() > 0.2 or not ok[e - WINDOW_S + 1:e + 1].all():
+    for e in range(window_s - 1, len(x), stride):
+        w = x[e - window_s + 1:e + 1].copy()
+        if np.isnan(w[:, :4]).mean() > 0.2 or not ok[e - window_s + 1:e + 1].all():
             continue
         w[:, :4] = w[:, :4] - np.nanmean(w[:5, :4], axis=0)   # 창 시작 대비 변화
+        if temp_from_start and use_temp:
+            tc = slice(len(CHANNELS_BASE), len(CHANNELS_BASE) + 4)
+            with np.errstate(all="ignore"):
+                w[:, tc] = w[:, tc] - np.nanmean(w[:5, tc], axis=0)
         w = np.nan_to_num(w)
         W.append(w)
         ends.append(e)
         lab = run["label"]
-        labels.append(int(lab[max(0, e - 29):e + 1].max()) if lab is not None else 0)
+        y = int(lab[max(0, e - tail + 1):e + 1].max()) if lab is not None else 0
+        if y == 0 and amb is not None and amb[max(0, e - tail + 1):e + 1].any():
+            y = -1
+        labels.append(y)
     if not W:
-        return np.zeros((0, WINDOW_S, x.shape[1])), np.zeros(0, int), np.zeros(0, int)
+        return np.zeros((0, window_s, x.shape[1])), np.zeros(0, int), np.zeros(0, int)
     return np.stack(W), np.array(ends), np.array(labels)
 
 
@@ -88,7 +100,8 @@ class Detector:
     def __init__(self, config: dict, state_bytes: bytes, device: str = "cpu"):
         torch = _torch()
         self.torch, self.cfg, self.device = torch, config, device
-        n_in = WINDOW_S * len(config["channels"])
+        self.window_s = int(config.get("window_s", WINDOW_S))
+        n_in = self.window_s * len(config["channels"])
         self.net = _net(torch, n_in).to(device)
         self.net.load_state_dict(torch.load(io.BytesIO(state_bytes), map_location=device))
         self.net.eval()
@@ -111,12 +124,13 @@ class Detector:
         return sq.reshape(len(W), -1).mean(axis=1), share
 
     def segments(self, run: dict, stride: int = STRIDE_S) -> list[dict]:
-        W, ends, _ = windows(run, self.cfg["use_temp"], stride)
+        W, ends, _ = windows(run, self.cfg["use_temp"], stride, self.window_s,
+                             bool(self.cfg.get("temp_from_start", False)))
         err, share = self.errors(W)
         out, cur = [], None
         for e, er, sh in zip(ends, err, share):
             if er > self.cfg["threshold"]:
-                t0, t1 = float(run["t"][e - WINDOW_S + 1]), float(run["t"][e])
+                t0, t1 = float(run["t"][e - self.window_s + 1]), float(run["t"][e])
                 if cur and t0 <= cur["t_end"]:
                     cur["t_end"] = t1
                     if er > cur["max_error"]:
@@ -139,7 +153,8 @@ def _auroc(neg, pos):
     return round(float((ranks[len(neg):].sum() - len(pos) * (len(pos) + 1) / 2) / (len(neg) * len(pos))), 4)
 
 
-def train_on(runs: list[dict], seed: int = 0, log=None) -> dict:
+def train_on(runs: list[dict], seed: int = 0, log=None, window_s: int = WINDOW_S, stride_s: int = STRIDE_S,
+             temp_from_start: bool = False) -> dict:
     torch = _torch()
     torch.manual_seed(seed)
     device = "cuda" if torch.cuda.is_available() else "cpu"
@@ -149,9 +164,9 @@ def train_on(runs: list[dict], seed: int = 0, log=None) -> dict:
     use_temp = bool(len(temps)) and float(np.mean(~np.isnan(temps))) > 0.5
 
     def stack(rs):
-        parts = [windows(r, use_temp) for r in rs]
+        parts = [windows(r, use_temp, stride_s, window_s, temp_from_start) for r in rs]
         if not parts:
-            return np.zeros((0, WINDOW_S, len(CHANNELS_BASE) + 4 * use_temp)), np.zeros(0, int)
+            return np.zeros((0, window_s, len(CHANNELS_BASE) + 4 * use_temp)), np.zeros(0, int)
         return np.concatenate([p[0] for p in parts]), np.concatenate([p[2] for p in parts])
 
     Wtr, _ = stack(normal["train"])
@@ -193,7 +208,8 @@ def train_on(runs: list[dict], seed: int = 0, log=None) -> dict:
     buf = io.BytesIO()
     torch.save(best_state, buf)
     state_bytes = buf.getvalue()
-    config = {"type": "mlp_autoencoder", "window_s": WINDOW_S, "stride_s": STRIDE_S, "use_temp": use_temp,
+    config = {"type": "mlp_autoencoder", "window_s": window_s, "stride_s": stride_s, "use_temp": use_temp,
+              "temp_from_start": bool(temp_from_start),
               "channels": CHANNELS_BASE + (CHANNELS_TEMP if use_temp else []),
               "hidden": HIDDEN, "latent": LATENT, "norm_mean": mean.round(6).tolist(), "norm_std": std.round(6).tolist(),
               "threshold": None}
@@ -219,7 +235,7 @@ def train_on(runs: list[dict], seed: int = 0, log=None) -> dict:
                "threshold": config["threshold"], "train_windows": int(len(Wtr)),
                "train_info": {"device": device, "epochs": epoch + 1, "best_val_loss": round(best, 6)}}
     return {"model": config, "metrics": metrics,
-            "input_spec": {"window_s": WINDOW_S, "channels": config["channels"], "record": "normalized_sample_v1"},
+            "input_spec": {"window_s": window_s, "channels": config["channels"], "record": "normalized_sample_v1"},
             "data_range": {"runs": len(runs), "normal_train_runs": len(normal["train"]),
                            "sources": sorted({r["source"] for r in runs})},
             "extra_files": {"model.pt": state_bytes}}

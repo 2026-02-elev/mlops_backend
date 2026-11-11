@@ -108,6 +108,29 @@ def trend(rows: list[dict], cell: int) -> dict:
             "points": points, "latest": points[-1] if points else None}
 
 
+def repeatability(runs: list[dict]) -> dict:
+    """정답 정전용량이 없는 실측용: 고장 라벨·제외 구간이 없는 충·방전 구간마다 같은 셀의 상대 정전용량이
+    얼마나 같게 나오는지. 값이 일정하면 ④가 이 리그에서 안정적으로 동작한다는 뜻이다."""
+    vals = {k: [] for k in range(1, 5)}
+    segs = set()
+    for run in runs:
+        ok = telemetry.usable(run)
+        for row in estimate(run):
+            sl = (run["t"] >= row["t_start"]) & (run["t"] <= row["t_end"])
+            if (run["label"] is not None and run["label"][sl].any()) or not ok[sl].all():
+                continue
+            vals[row["cell"]].append(row["rel_capacitance"])
+            segs.add((run["run_id"], row["t_start"]))
+    cells = []
+    for k, v in vals.items():
+        a = np.asarray(v)
+        cells.append({"cell": k, "n": len(a),
+                      "median": round(float(np.median(a)), 4) if len(a) else None,
+                      "iqr": round(float(np.percentile(a, 75) - np.percentile(a, 25)), 4) if len(a) else None,
+                      "std": round(float(a.std()), 4) if len(a) else None})
+    return {"segments": len(segs), "cells": cells}
+
+
 def evaluate(runs: list[dict]) -> dict:
     """합성 run의 실제 정전용량(manifest 파라미터)과 비교한 상대 정전용량 오차."""
     errs, abs_errs = [], []

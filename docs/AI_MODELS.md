@@ -90,6 +90,24 @@ g_k = \frac{1/r_k}{\operatorname{mean}_{j \ne k}(1/r_j)}, \quad r_k = \text{상�
 
 Ren SCs 데이터를 기다리는 중이다 (`docs/GUIDE.md` ⑤ 참고).
 
+### 부하 측정 내부저항 판정 — 엣지, 실측에서 추가
+
+내부저항 증가는 전류가 흐를 때만 보인다. 실측 1초 텔레메트리는 대부분 휴지라 ②③으로는 거의 안 잡힌다.
+Nano가 짧게 건 부하 중 셀 전압(CGP)과 직전 휴지 전압(CGT)의 차이를 셀끼리 비교한다 (`app/edge_ref/load_check.py`).
+정상 부하의 셀별 평균·표준편차로 정규화한 z가 임계값(최소 4)을 넘으면 그 셀을 의심한다. 학습은 `app/pipelines/load_esr.py`.
+
+## 실측 데이터로 학습하기
+
+수집기 export 번들(`all_observations.jsonl`, `ai_training_labels.csv`, `all_loaded_observations.jsonl`)을 그대로 넣는다.
+읽는 규칙(라벨·제외·cycle 단위 run·시간 순 분할)은 `app/core/measured.py` 맨 위에 적었다.
+
+```bash
+python -m scripts.train_all --data <번들 폴더> --out reports
+```
+
+번들이면 실측 기본값이 자동으로 붙는다: ② 온도 `temp_mode=rise`, ③⑥ 창 20초·간격 1초, ③ 클래스 가중치 `sqrt`,
+⑥ 온도 채널도 창 시작 대비, 부하 측정 내부저항 판정과 ④ 반복성. 이유와 결과는 [실측 결과](results/2026-11-11_measured.md).
+
 ## 학습 데이터 만들기 (합성)
 
 팀 생성기의 예제 설정은 기능 확인용이라 run이 27개뿐이다. `scripts/make_synthetic_config.py`가 같은 회로 파라미터로 무작위 run을 많이 만든다.

@@ -2,6 +2,7 @@
 
 이벤트 = 한 run에서 한 셀의 라벨이 같은 고장으로 이어지는 구간.
 탐지   = 이벤트 시작부터 HORIZON_S 안에 그 셀에서 경보가 한 번이라도 나면 탐지로 본다.
+         run에 event_grace_s가 있으면 이벤트가 끝난 뒤 그만큼까지 인정한다 (실측처럼 주입이 짧고 끝나는 경우).
 지연   = 첫 경보 시각 - 이벤트 시작 시각.
 오경보 = 정상 run에서 경보가 새로 켜진 횟수를 시간당으로 환산.
 """
@@ -35,7 +36,8 @@ def fault_events(run: dict) -> list[dict]:
 def detect(run: dict, alarm: np.ndarray, ev: dict, per_cell: bool = True) -> float | None:
     """이벤트를 탐지했으면 지연(초), 못 했으면 None. alarm은 (T,4) 또는 (T,)."""
     t = run["t"]
-    idx = np.flatnonzero((t >= t[ev["start"]]) & (t <= min(t[ev["end"]], t[ev["start"]] + HORIZON_S)))
+    end = t[ev["end"]] + float(run.get("event_grace_s") or 0.0)
+    idx = np.flatnonzero((t >= t[ev["start"]]) & (t <= min(end, t[ev["start"]] + HORIZON_S)))
     if alarm.ndim == 1:
         a = alarm[idx]
     else:

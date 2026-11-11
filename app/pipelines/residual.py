@@ -13,10 +13,13 @@ pack_normalized=true면 팩 보정(pipelines/calibration.py의 셀 이득)을 �
 import numpy as np
 
 from app.core import data_client, telemetry
-from app.edge_ref.residual import REGIMES, ResidualScorer, features, score_run
+from app.edge_ref.residual import REGIMES, ResidualScorer, features, score_run, temp_deviation
 from app.pipelines import calibration as pack_calibration
 from app.pipelines import events
 
+TEMP_BASE_LAMBDA = 1 / 300   # temp_mode=rise: 온도 편차 기준선 (시정수 약 5분)
+TEMP_FAST_LAMBDA = 0.2       # temp_mode=rise: 상승 점수를 다듬는 짧은 EWMA (약 5초)
+TEMP_MIN_STD_C = 0.02
 LAMBDAS = [0.01, 0.02, 0.05, 0.1]
 LAMBDAS_SLOW = [None, 0.005]   # 느린 EWMA (시정수 약 200초, 누설용). None이면 쓰지 않음
 MIN_THRESHOLD = 4.0
@@ -66,7 +69,25 @@ def _stack(rows):
     return (np.array([r for r, _, _ in rows]), np.stack([x for _, x, _ in rows]), np.stack([d for _, _, d in rows]))
 
 
-def fit(train_runs, val_runs, use_current: bool, pack_normalized: bool = False) -> dict:
+def _temp_rise_std(runs, n_cells: int) -> list[float] | None:
+    """temp_mode=rise의 표준편차: 엣지 ResidualScorer와 같은 순서로 (편차 - 느린 기준선)을 만들어 정상 run에서 잰다."""
+    vals = []
+    for run in runs:
+        base = np.full(n_cells, np.nan)
+        ok_run = telemetry.usable(run)
+        for k in range(len(run["t"])):
+            dev = temp_deviation(run["temp"][k])
+            ok = np.isfinite(dev)
+            base = np.where(ok & np.isnan(base), dev, base)
+            if ok_run[k]:
+                vals.append(np.where(ok, dev - base, np.nan))
+            base = np.where(ok, (1 - TEMP_BASE_LAMBDA) * base + TEMP_BASE_LAMBDA * dev, base)
+    if not vals or np.mean(np.isfinite(vals)) < 0.5:
+        return None
+    return np.maximum(np.nanstd(np.array(vals), axis=0), TEMP_MIN_STD_C).round(4).tolist()
+
+
+def fit(train_runs, val_runs, use_current: bool, pack_normalized: bool = False, temp_mode: str = "level") -> dict:
     R, X, Y = _stack([row for run in train_runs for row in design(run, use_current, pack_normalized)])
     if len(R) < MIN_SAMPLES:
         raise ValueError(f"정상 학습 표본이 부족함 ({len(R)}개)")
@@ -98,8 +119,12 @@ def fit(train_runs, val_runs, use_current: bool, pack_normalized: bool = False) 
             dev[:, k] = temps[:, k] - others
         temp_offset = np.nanmean(dev, axis=0).round(4).tolist()
         temp_std = np.maximum(np.nanstd(dev, axis=0), 0.05).round(4).tolist()
+    temp_extra = {}
+    if temp_mode == "rise":
+        temp_std, temp_offset = _temp_rise_std(train_runs, n_cells), None
+        temp_extra = {"temp_mode": "rise", "temp_base_lambda": TEMP_BASE_LAMBDA, "temp_fast_lambda": TEMP_FAST_LAMBDA}
 
-    return {"type": "residual_xcell", "use_current": use_current, "pack_normalized": pack_normalized,
+    return {"type": "residual_xcell", "use_current": use_current, "pack_normalized": pack_normalized, **temp_extra,
             "features": ["dv_others", "v_prev", "bias"] + (["i", "di"] if use_current else []),
             "regimes": REGIMES, "coef": coef.round(8).tolist(),
             "residual_std_mv": (std * 1000).round(4).tolist(),
@@ -173,7 +198,7 @@ def test_vectors(model: dict, run: dict) -> dict:
 
 
 def train_on(runs: list[dict], use_current: bool = False, pack_normalized: bool = False,
-             calibration_mode: str = "estimated") -> dict:
+             calibration_mode: str = "estimated", temp_mode: str = "level") -> dict:
     """pack_normalized면 run마다 팩 보정을 붙여서(calibration_mode: estimated / oracle) 학습·평가한다."""
     by = {s: [r for r in runs if r["split"] == s] for s in ("train", "val", "test")}
     normal = {s: [r for r in rs if r["label"] is None or not r["label"].any()] for s, rs in by.items()}
@@ -181,7 +206,7 @@ def train_on(runs: list[dict], use_current: bool = False, pack_normalized: bool 
     if use_current and not any((~np.isnan(r["i"])).any() for r in normal["train"]):
         raise ValueError("use_current=true인데 학습 데이터에 팩 전류가 없음")
     cal_counts = pack_calibration.attach(runs, calibration_mode) if pack_normalized else None
-    model = fit(normal["train"], normal["val"], use_current, pack_normalized)
+    model = fit(normal["train"], normal["val"], use_current, pack_normalized, temp_mode)
     model, trials = calibrate(model, normal["val"] or normal["train"], fault["val"])
     rv, xv, yv = _stack([row for run in normal["val"] for row in design(run, use_current, pack_normalized)])
     rmse = np.sqrt(np.mean((yv - np.einsum("ncf,ncf->nc", xv, np.asarray(model["coef"])[rv])) ** 2, axis=0)) * 1000 \

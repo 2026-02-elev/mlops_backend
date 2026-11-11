@@ -11,7 +11,7 @@
 | 영역 | 상태 |
 | --- | --- |
 | MLOps 서비스 (저장소·게이트·OTA·모니터링·자동 재학습) | 동작. v0.6.0 |
-| ① 고정 임계값 | Nano 펌웨어 몫 (안용호). 여기서는 평가 기준선으로만 씀 |
+| ① 고정 임계값 | Nano 펌웨어 몫 (하드웨어 담당). 여기서는 평가 기준선으로만 씀 |
 | ② 잔차 + EWMA | 동작. 합성 데이터로 평가 |
 | ③ 고장 분류기 | 동작. PyTorch 학습, numpy 엣지 추론 |
 | ④ 열화 추정 | 동작. 전류 없이 상대 정전용량 |
@@ -21,12 +21,12 @@
 | 모델 가져오기 | `POST /models/{name}/import` + `scripts/upload_models.py`. GPU PC에서 학습한 모델을 서버 저장소로 |
 | 팩 보정 | `POST /packs/{pack_id}/calibrate`, `GET /packs/{pack_id}/calibration`, 엣지 `OtaAgent.update_calibration()`. ② `pack_normalized` 모델 |
 | 서버 운영 모델 (노트북 Docker) | 3090에서 학습한 ② v3, ③ v1, ⑥ v1. ②③은 OTA 테스트 벡터가 서버 환경에서도 그대로 재현됨 (`scripts/check_deploy.py`) |
-| SAD 문서 | `CloudAIoT/팀프로젝트_CellGuard/소프트웨어_아키텍처_명세서_CellGuard_v0.2.docx` (임서연 수정본으로 2026-11-02 제출) |
-| 실측 데이터 | 안용호 export 번들(2026-11-10, 14세션 22시간). `app/core/measured.py`로 읽고 `train_all --data <번들>`로 학습. 부하 측정 내부저항 판정 추가 |
+| SAD 문서 | `CloudAIoT/팀프로젝트_CellGuard/소프트웨어_아키텍처_명세서_CellGuard_v0.2.docx` (2026-11-02 제출본) |
+| 실측 데이터 | 수집기 export 번들(2026-11-10, 14세션 22시간). `app/core/measured.py`로 읽고 `train_all --data <번들>`로 학습. 부하 측정 내부저항 판정 추가 |
 
 ## 실측 결과 (리그 14세션, 2026-11-11) — [자세히](results/2026-11-11_measured.md)
 
-test 3세션 (정상 1.5시간, 고장 이벤트 10~19개씩). 라벨은 명령한 주입이고, 측정값에 효과가 보이는 것은 확인했다.
+test 3세션 (정상 1.5시간, 고장 이벤트 10\~19개씩). 라벨은 명령한 주입이고, 측정값에 효과가 보이는 것은 확인했다.
 
 | | 내부저항 증가 | 누설 | 과열 |
 | --- | --- | --- | --- |
@@ -42,7 +42,7 @@ test 3세션 (정상 1.5시간, 고장 이벤트 10~19개씩). 라벨은 명령�
 
 ## 합성 결과 (합성 데이터 400 run, RTX 3090 PC, 2026-10-28)
 
-합성 데이터라 성능이 아니라 방법 확인용이다. run 단위 분할 train 290 / val 54 / test 56, test 고장 이벤트 11~13개씩.
+합성 데이터라 성능이 아니라 방법 확인용이다. run 단위 분할 train 290 / val 54 / test 56, test 고장 이벤트 11\~13개씩.
 팩 하나 고정, 온도 센서 수정 가정(`--sensor revised`), 팩 전류 입력 없음. ③⑥은 GPU(cuda)로 학습.
 
 | | 내부저항 증가 | 누설 | 과열 |
@@ -98,28 +98,28 @@ test 3세션 (정상 1.5시간, 고장 이벤트 10~19개씩). 라벨은 명령�
 | --- | --- | --- |
 | 엣지 보드 | Raspberry Pi Zero 2 WH (Zero W에서 바뀜) + Arduino Nano | numpy 추론 그대로. RAM 512MB라 PyTorch는 엣지에 올리지 않음 |
 | 팩 전류 INA219 | 레포 문서상 미구매, 전류 null. 리그에 비슷한 보드가 보였다는 목격담 있음 (확인 중) | ②③은 전류 없이 동작 (`use_current=false`). 비교 실험상 ②③에는 큰 차이 없음, ④ 절대값에만 필요 |
-| 온도 센서 | 실측 번들(11-10)에서 21~27°C 전부 VALID, 분해능 약 0.07°C | 과열 판정 실측 확인 (② 100%) |
+| 온도 센서 | 실측 번들(11-10)에서 21\~27°C 전부 VALID, 분해능 약 0.07°C | 과열 판정 실측 확인 (② 100%) |
 | 밸런싱·냉각팬 | 회로 없음 / 검증 전 | 입력에서 뺌 |
 | 펌웨어 | 실측 번들 기준 0.1.9-RUNTIME, 수집기 1.3.3 (GitHub에는 아직 없음). 부하 중 셀 전압(CGP) 측정 가능 | 내부저항 증가는 부하 측정 판정으로 |
-| 텔레메트리 | `normalized_sample_v1` (1초, 셀 1~4, 결측 null) | 모든 모델이 이 형식만 읽음 |
+| 텔레메트리 | `normalized_sample_v1` (1초, 셀 1\~4, 결측 null) | 모든 모델이 이 형식만 읽음 |
 
 ## 팀 레포 (2026-02-elev)
 
-hardware, docs, arudino-firmware, data-collector, data-generator (안용호) / api-gateway (`/health`만) / cellguard-dashboard (최진영, 목업) / mlops_backend (김영재)
+hardware, docs, arudino-firmware, data-collector, data-generator (하드웨어 담당) / api-gateway (Gateway 담당. MQTT 수신·스키마 검증은 develop, PostgreSQL 저장은 feat/db 브랜치) / cellguard-dashboard (대시보드 담당, 목업) / mlops_backend (MLOps 담당)
 
 ## 정해진 것
 
 - MLOps 코드와 AI 모델 코드는 이 레포에 둔다
 - 무거운 학습은 별도 PC(RTX 3090)에서 한다. 방법은 [AI_MODELS](AI_MODELS.md)
 - 서버 → 엣지 모델 배포는 API Gateway를 거친 pull 방식 OTA
-- SAD는 v0.1 유지. ADR-006·007은 안용호가 개정했으니 손대지 않는다
+- SAD는 v0.2 (2026-11-02 제출). ADR-006·007은 하드웨어 담당이 개정했으니 손대지 않는다
 
 ## 확인이 필요한 것
 
 - INA219를 살지 (②④ 전류 입력)
 - 운전 중에도 주기적으로 부하 측정(CGP)을 하는지 (부하 측정 내부저항 판정이 실험 시나리오 밖에서도 돌려면 필요)
 - Gateway API: MLOps로 넘기는 경로, 수집기 업로드 형식, 대시보드용 `/cells/...`
-- 대시보드 프록시 주소가 MLOps 포트(8000)를 가리키는 문제 (최진영)
+- 대시보드 프록시 주소가 MLOps 포트(8000)를 가리키는 문제 (대시보드 담당)
 - 서버 전체 통합 compose를 어느 레포에 둘지
 
 ## 다음 할 일

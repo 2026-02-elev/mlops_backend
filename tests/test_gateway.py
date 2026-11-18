@@ -148,6 +148,21 @@ def test_publish_result_dedup_token_and_unknown_device(gateway, monkeypatch):
     assert gateway_client.publish_result("rul", {"x": 1}, "pi-test", "rul-v1")["published"] is False
 
 
+def test_predict_errors_are_404_and_502_not_500(gateway, monkeypatch):
+    """실제 Gateway로 확인하다 찾은 문제: 데이터가 없는 장비를 요청하면 500이 났다."""
+    monkeypatch.setenv("DATA_SOURCE", "gateway")
+    from fastapi.testclient import TestClient
+
+    from app.core import gateway_client
+    from app.main import app
+    q = {"cell": 1, "start": _iso(T0 - timedelta(hours=1)), "end": _iso(T0 + timedelta(hours=1))}
+    with TestClient(app) as c:
+        assert c.post("/predict/degradation", json={**q, "pack_id": "pack-99"}).status_code == 404
+        monkeypatch.setattr(gateway_client, "RETRIES", 1)
+        monkeypatch.setenv("GATEWAY_URL", "http://127.0.0.1:9")          # 열려 있지 않은 포트
+        assert c.post("/predict/degradation", json=q).status_code == 502
+
+
 def test_predict_degradation_saves_result_to_gateway(gateway, monkeypatch):
     monkeypatch.setenv("DATA_SOURCE", "gateway")
     monkeypatch.setenv("RETRAIN_INTERVAL_MIN", "0")

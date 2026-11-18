@@ -23,7 +23,7 @@
 | 서버 운영 모델 (노트북 Docker) | 실측으로 학습한 ② v4, ③ v2, ⑥ v2, 부하 측정 판정 `load_esr` v1 (2026-11-11, 3090 학습 → `upload_models.py`). ②③·부하 판정은 OTA 테스트 벡터가 서버 환경에서도 그대로 재현됨 (`scripts/check_deploy.py`). 이전 합성 모델은 ② v3, ③ v1, ⑥ v1 |
 | SAD 문서 | `CloudAIoT/팀프로젝트_CellGuard/소프트웨어_아키텍처_명세서_CellGuard_v0.2.docx` (2026-11-02 제출본) |
 | 실측 데이터 | 수집기 export 번들(2026-11-10, 14세션 22시간). `app/core/measured.py`로 읽고 `train_all --data <번들>`로 학습. 부하 측정 내부저항 판정 추가 |
-| Gateway 연동 | api-gateway develop PR #5의 `/api/v1/datasets/export`(학습 데이터, `DATA_SOURCE=gateway`)와 `/api/v1/ai/results`(④⑤⑥ 결과 저장) 연결 (`core/gateway_client.py`). 가짜 Gateway로 시험, 실제 Gateway와는 아직. 모델 업로드·OTA·토큰·diagnostics export는 Gateway 담당 답을 기다림 |
+| Gateway 연동 | api-gateway develop PR #5의 `/api/v1/datasets/export`(학습 데이터, `DATA_SOURCE=gateway`)와 `/api/v1/ai/results`(④⑤⑥ 결과 저장) 연결 (`core/gateway_client.py`). 노트북에서 Gateway develop(+PostgreSQL·InfluxDB·Mosquitto)을 띄우고 실측 1,500행을 MQTT로 넣어 확인: export 4페이지 → cycle run 8개(라벨 맞음), ④⑥ 결과가 `ai_results`에 저장됨 (2026-11-18). 모델 업로드·OTA·토큰·diagnostics export는 Gateway 담당 답을 기다림 |
 
 ## 실측 결과 (리그 14세션, 2026-11-11) — [자세히](results/2026-11-11_measured.md)
 
@@ -136,7 +136,7 @@ hardware, docs, arudino-firmware, data-collector, data-generator (하드웨어 �
 ## 다음 할 일
 
 1. (완료 2026-10-28) RTX 3090 PC에서 합성 run 400개로 ②③⑥ 학습·평가. (완료 2026-10-30) `--use-current`, `--vary-cells` 비교, ② 팩 보정. 다음은 ③ 큰 모델(1D-CNN 등) 비교
-2. 서버가 학습 때와 같은 종류의 데이터를 읽게 하기. (코드 완료 2026-11-18) `DATA_SOURCE=gateway`. 남은 것: 실제 Gateway(develop)와 함께 띄워 확인하고 운영 서버 설정을 `gateway`로 바꾸기. 지금은 `demo`라 ⑥ v2가 모든 구간을 의심 구간으로 냄
+2. 서버가 학습 때와 같은 종류의 데이터를 읽게 하기. (코드 완료·실제 Gateway 확인 2026-11-18) `DATA_SOURCE=gateway`. 남은 것: 운영 서버 설정을 `gateway`와 `GATEWAY_URL=http://gateway:3000`으로 바꾸기. 지금 노트북 서버는 `demo`라 ⑥ v2가 모든 구간을 의심 구간으로 냄
 3. (완료 2026-11-11) 리그 데이터로 재학습·평가, 서버 저장소 등록, 부하 측정 판정 OTA·게이트 연결.
    남은 것: ② 휴지 중 셀 간 전압 기울기 점수(누설), 수집기 1.3.3·펌웨어 0.1.9 코드가 GitHub에 올라오면 입력 형식 재확인
 4. (완료 2026-11-11) Ren 데이터로 ⑤ 학습·평가. 남은 것: 서버 저장소 등록, 리그 셀에 쓰기 위한 보정

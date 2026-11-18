@@ -33,16 +33,30 @@ def _device(requested: str | None, runs: list[dict] | None = None) -> str | None
     return config.device_id() or None
 
 
+def _load(req) -> list[dict]:
+    """분석할 데이터. 데이터가 없으면 404, Gateway에서 못 받으면 502 (500으로 새지 않게)."""
+    try:
+        return data_client.load_runs(req.pack_id, req.start, req.end, device_id=req.device_id)
+    except FileNotFoundError as e:
+        raise HTTPException(404, str(e))
+    except gateway_client.GatewayError as e:
+        raise HTTPException(502, f"Gateway에서 데이터를 받지 못함: {e}")
+
+
+_DATA_ERRORS = {404: {"description": "기간·장비에 해당하는 데이터가 없음"},
+                502: {"description": "DATA_SOURCE=gateway인데 Gateway에서 데이터를 받지 못함"}}
+
+
 def _session(runs: list[dict]) -> str | None:
     """분석한 데이터가 실험 세션 하나에서 왔으면 그 run_id (Gateway의 run_id)."""
     ids = {(r.get("params") or {}).get("session_id") for r in runs}
     return ids.pop() if len(ids) == 1 and None not in ids else None
 
 
-@router.post("/degradation")
+@router.post("/degradation", responses=_DATA_ERRORS)
 def degradation(req: CellQuery):
     """④ 열화 추세: 충전·방전 구간별 정전용량·내부저항 추정. 팩 전류가 없으면 팩 평균 대비 상대값."""
-    runs = data_client.load_runs(req.pack_id, req.start, req.end, device_id=req.device_id)
+    runs = _load(req)
     result = degradation_pipeline.trend(degradation_pipeline.estimate_runs(runs), req.cell)
     record = {"pack_id": req.pack_id, "source": sorted({r["source"] for r in runs}), "estimated_at": _now(), **result}
     store.append("degradation", {k: v for k, v in record.items() if k != "points"})
@@ -73,7 +87,7 @@ def rul(req: RulRequest):
     return record
 
 
-@router.post("/anomaly", responses={409: {"description": "운영 중인 ⑥ 모델이 없음"}})
+@router.post("/anomaly", responses={409: {"description": "운영 중인 ⑥ 모델이 없음"}, **_DATA_ERRORS})
 def anomaly(req: PackQuery):
     """⑥ 오토인코더: 정상 패턴으로 복원되지 않는 구간을 검토용 의심 구간으로 낸다 (시작·끝·최대 오차·의심 셀)."""
     production = registry.production("anomaly")
@@ -82,7 +96,7 @@ def anomaly(req: PackQuery):
     version = production["version"]
     det = anomaly_pipeline.Detector(registry.load_model("anomaly", version),
                                     registry.read_file("anomaly", version, "model.pt"))
-    runs = data_client.load_runs(req.pack_id, req.start, req.end, device_id=req.device_id)
+    runs = _load(req)
     segments = [s for run in runs for s in det.segments(run)]
     record = {"pack_id": req.pack_id, "model_version": version, "threshold": det.cfg["threshold"],
               "runs": len(runs), "segments": segments, "predicted_at": _now()}

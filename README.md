@@ -151,8 +151,8 @@ tests/
 | ④ 열화 추세 | `POST /predict/degradation` | 동작 (전류 없으면 셀 간 상대 정전용량) |
 | ⑤ 잔여 수명 예측 | `POST /predict/rul` | 동작 (운영 중인 ⑤ 모델 필요) |
 | ⑥ 의심 구간 | `POST /predict/anomaly` | 동작 (운영 중인 ⑥ 모델 필요) |
-| Gateway 학습 데이터 | `DATA_SOURCE=gateway` → Gateway `GET /api/v1/datasets/export` | 동작 (가짜 Gateway로 시험). 1만 행씩 나눠 받고 실측과 같은 규칙으로 cycle run을 만듦 |
-| Gateway 결과 저장 | ④⑤⑥ 응답 후 Gateway `POST /api/v1/ai/results` (`ai_result_v1`) | 동작 (가짜 Gateway로 시험). `GATEWAY_URL`이 있을 때만, 응답의 `gateway` 칸에 저장 여부 |
+| Gateway 학습 데이터 | `DATA_SOURCE=gateway` → Gateway `GET /api/v1/datasets/export` | 동작. 실제 Gateway(develop)로 확인 (실측 1,500행을 MQTT로 넣고 4페이지로 받아 cycle run 8개). 데이터가 없으면 404, Gateway에 못 닿으면 502 |
+| Gateway 결과 저장 | ④⑤⑥ 응답 후 Gateway `POST /api/v1/ai/results` (`ai_result_v1`) | 동작. 실제 Gateway DB의 `ai_results`에 저장되는 것 확인. `GATEWAY_URL`이 있을 때만, 응답의 `gateway` 칸에 저장 여부 |
 | 라벨 정정 | `POST`, `GET /feedback` | 동작 (임시 파일 저장소) |
 | 엣지 버전 보고 | `POST`, `GET /edge/versions` | 동작 (임시 파일 저장소) |
 | 모니터링 | `GET /monitoring/residual` | 동작 |
@@ -280,8 +280,8 @@ curl -X POST localhost:8000/train/rul -H "Content-Type: application/json" -d '{"
 - [x] 리그 실측 데이터로 ②③⑥ 재학습·평가, 부하 측정 판정 추가 (결과: `docs/results/2026-11-11_measured.md`)
 - [x] 실측으로 학습한 모델을 서버 저장소에 등록 (② v4, ③ v2, ⑥ v2, 부하 측정 판정 v1, 엣지 테스트 벡터 재현 확인)
 - [x] 부하 측정 판정을 OTA 패키지·게이트에 넣기
-- [x] Gateway 연결: 학습 데이터 `/api/v1/datasets/export`, 서버 AI 결과 `/api/v1/ai/results` (`core/gateway_client.py`, 가짜 Gateway로 시험)
-- [ ] 실제 Gateway(develop)와 함께 띄워 확인, 운영 서버를 `DATA_SOURCE=gateway`로 바꾸기
+- [x] Gateway 연결: 학습 데이터 `/api/v1/datasets/export`, 서버 AI 결과 `/api/v1/ai/results` (`core/gateway_client.py`, 실제 Gateway develop으로 확인)
+- [ ] 운영 서버를 `DATA_SOURCE=gateway`, `GATEWAY_URL=http://gateway:3000`으로 바꾸기 (서버 compose)
 - [ ] Gateway 답을 받은 뒤: 모델 업로드(`/api/v1/models`)·OTA 연결, 토큰 헤더, export의 diagnostics로 부하 측정 판정 재학습
 - [ ] ② 누설용 점수 (휴지 중 셀 간 전압 기울기)
 - [ ] 하드웨어 담당과 확인: 운전 중에도 주기적으로 부하 측정을 하는지 (부하 측정 판정에 필요)

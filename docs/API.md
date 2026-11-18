@@ -77,6 +77,7 @@
 | `cell` | integer |  | 셀 번호 1~4 |
 | `start` | string / null |  |  |
 | `end` | string / null |  |  |
+| `device_id` | string / null |  | 결과를 Gateway에 저장할 장비 ID. 비우면 데이터의 장비 ID, 그것도 없으면 DEVICE_ID 설정 |
 
 ### EdgeVersionReport
 
@@ -145,6 +146,7 @@
 | `pack_id` | string |  |  |
 | `start` | string / null |  |  |
 | `end` | string / null |  |  |
+| `device_id` | string / null |  | 결과를 Gateway에 저장할 장비 ID. 비우면 데이터의 장비 ID, 그것도 없으면 DEVICE_ID 설정 |
 
 ### RulRequest
 
@@ -155,6 +157,7 @@
 | `cycle` | list[number] | 예 | 사이클 번호 (오름차순) |
 | `capacitance_f` | list[number] | 예 | 사이클별 정전용량 (F) |
 | `esr_ohm` | list[number] | 예 | 사이클별 내부저항 (Ω) |
+| `device_id` | string / null |  | 결과를 Gateway에 저장할 장비 ID. 비우면 DEVICE_ID 설정 |
 
 ### TrainJob
 

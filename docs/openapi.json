@@ -1066,6 +1066,18 @@
               }
             ],
             "title": "End"
+          },
+          "device_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Device Id",
+            "description": "결과를 Gateway에 저장할 장비 ID. 비우면 데이터의 장비 ID, 그것도 없으면 DEVICE_ID 설정"
           }
         },
         "type": "object",
@@ -1407,6 +1419,18 @@
               }
             ],
             "title": "End"
+          },
+          "device_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Device Id",
+            "description": "결과를 Gateway에 저장할 장비 ID. 비우면 데이터의 장비 ID, 그것도 없으면 DEVICE_ID 설정"
           }
         },
         "type": "object",
@@ -1437,6 +1461,18 @@
             "type": "array",
             "title": "Esr Ohm",
             "description": "사이클별 내부저항 (Ω)"
+          },
+          "device_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Device Id",
+            "description": "결과를 Gateway에 저장할 장비 ID. 비우면 DEVICE_ID 설정"
           }
         },
         "type": "object",

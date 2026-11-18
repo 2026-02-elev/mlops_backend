@@ -94,7 +94,8 @@ app/
 │   ├── store.py          임시 저장소 (DB 대신 파일)
 │   ├── telemetry.py      텔레메트리 표준 형식 (normalized_sample_v1 → run). 모든 모델이 이것만 읽는다
 │   ├── measured.py       실측 번들(수집기 export) → cycle 단위 run, 명령한 주입 라벨, 부하 측정 쌍
-│   ├── data_client.py    학습 데이터 가져오기 (demo / 합성·수집기 파일 / 나중에 Gateway)
+│   ├── data_client.py    학습 데이터 가져오기 (demo / 합성·수집기 파일 / Gateway export)
+│   ├── gateway_client.py API Gateway와 주고받기 (/api/v1/datasets/export 나눠 받기, /api/v1/ai/results 저장)
 │   └── demo_data.py      테스트·시연용 작은 가짜 데이터
 ├── pipelines/
 │   ├── residual.py       ② 잔차 + EWMA 학습·평가 + 테스트 벡터
@@ -124,7 +125,8 @@ tests/
 ├── test_api.py           전체 흐름 테스트 (서버)
 ├── test_models.py        모델 코드 단위 테스트
 ├── test_measured.py      실측 번들 읽기, 부하 측정 판정, 짧은 창 설정
-└── test_rul.py           Ren 변환 계산, 수명 끝 찾기와 외삽, ⑤ 교차검증
+├── test_rul.py           Ren 변환 계산, 수명 끝 찾기와 외삽, ⑤ 교차검증
+└── test_gateway.py       가짜 Gateway(PR #5 규칙)와 실제 HTTP로 export 나눠 받기, 결과 저장, 토큰
 .github/workflows/        깃허브에 올리면 자동 테스트
 ```
 
@@ -149,6 +151,8 @@ tests/
 | ④ 열화 추세 | `POST /predict/degradation` | 동작 (전류 없으면 셀 간 상대 정전용량) |
 | ⑤ 잔여 수명 예측 | `POST /predict/rul` | 동작 (운영 중인 ⑤ 모델 필요) |
 | ⑥ 의심 구간 | `POST /predict/anomaly` | 동작 (운영 중인 ⑥ 모델 필요) |
+| Gateway 학습 데이터 | `DATA_SOURCE=gateway` → Gateway `GET /api/v1/datasets/export` | 동작 (가짜 Gateway로 시험). 1만 행씩 나눠 받고 실측과 같은 규칙으로 cycle run을 만듦 |
+| Gateway 결과 저장 | ④⑤⑥ 응답 후 Gateway `POST /api/v1/ai/results` (`ai_result_v1`) | 동작 (가짜 Gateway로 시험). `GATEWAY_URL`이 있을 때만, 응답의 `gateway` 칸에 저장 여부 |
 | 라벨 정정 | `POST`, `GET /feedback` | 동작 (임시 파일 저장소) |
 | 엣지 버전 보고 | `POST`, `GET /edge/versions` | 동작 (임시 파일 저장소) |
 | 모니터링 | `GET /monitoring/residual` | 동작 |
@@ -250,9 +254,13 @@ curl -X POST localhost:8000/train/rul -H "Content-Type: application/json" -d '{"
 | --- | --- | --- |
 | `MODEL_DIR` | `/srv/models` | 모델 저장소 (볼륨 `mlops_models`) |
 | `DATA_DIR` | `/srv/data` | 작업 기록, 피드백, 엣지 보고, Ren 데이터 (볼륨 `mlops_data`) |
-| `DATA_SOURCE` | `demo` | 학습·추정 데이터 출처. `demo`(작은 가짜) / `files`(합성 생성기·수집기 파일) / Gateway(예정) |
+| `DATA_SOURCE` | `demo` | 학습·추정 데이터 출처. `demo`(작은 가짜) / `files`(합성 생성기·수집기 파일) / `gateway`(Gateway `/api/v1/datasets/export`) |
 | `TELEMETRY_DIR` | `{DATA_DIR}/telemetry` | `DATA_SOURCE=files`일 때 읽을 normalized_sample_v1 데이터 위치 |
-| `GATEWAY_URL` | (빈 값) | API Gateway 주소 [미정] |
+| `GATEWAY_URL` | (빈 값) | API Gateway 루트 주소 (같은 Docker 네트워크면 `http://gateway:3000`). 있으면 서버 AI 결과를 `/api/v1/ai/results`에도 저장 |
+| `GATEWAY_TOKEN`, `GATEWAY_TOKEN_HEADER` | (빈 값), `X-Api-Token` | Gateway 쓰기 API 토큰과 헤더 이름 (Gateway 인증 방식 확정 전) |
+| `GATEWAY_PAGE_LIMIT` | `10000` | export를 한 번에 받을 행 수 |
+| `GATEWAY_LOOKBACK_DAYS` | `30` | 기간을 안 주면 지금부터 며칠 전까지 읽을지 |
+| `DEVICE_ID` | (빈 값) | 서버 AI 결과를 저장할 기본 장비 ID (요청과 데이터에 장비 ID가 없을 때) |
 | `RETRAIN_INTERVAL_MIN` | `0` | 자동 재학습 확인 주기(분). 0이면 끔 |
 | `FEEDBACK_RETRAIN_THRESHOLD` | `20` | 라벨 정정이 이만큼 쌓이면 재학습 |
 
@@ -260,7 +268,8 @@ curl -X POST localhost:8000/train/rul -H "Content-Type: application/json" -d '{"
 
 | 지금 | 나중에 | 바꿀 파일 |
 | --- | --- | --- |
-| 가짜·합성 학습 데이터 (`DATA_SOURCE=demo`, `files`), 실측은 수집기 export 파일 | Gateway → 시계열 DB 조회 | `core/data_client.py`, `core/measured.py` |
+| 서버 기본 데이터는 `DATA_SOURCE=demo` (Gateway 연결 코드는 있음: `gateway`) | 운영 서버에서 `DATA_SOURCE=gateway`, `GATEWAY_URL` 설정 | `docker-compose.yml`, 서버 compose |
+| Gateway export에 부하 측정(CGP)·phase 결과가 없음 | Gateway에 diagnostics 포함 요청함 | `core/data_client.py`, `core/measured.py` |
 | 피드백·엣지 보고·작업 기록을 파일에 저장 | DB | `core/store.py`, `core/jobs.py` |
 | 판정 임계값, 게이트 기준 | 리그 데이터로 결정 (⑤ 수명 끝 85%는 Ren 데이터로 정함) | `pipelines/residual.py`, `core/gate.py` |
 | OTA는 pull 방식 기준 구현까지 | pull / push 방식 결정 후 전달 | Gateway·엣지 담당과 협의 |
@@ -271,7 +280,9 @@ curl -X POST localhost:8000/train/rul -H "Content-Type: application/json" -d '{"
 - [x] 리그 실측 데이터로 ②③⑥ 재학습·평가, 부하 측정 판정 추가 (결과: `docs/results/2026-11-11_measured.md`)
 - [x] 실측으로 학습한 모델을 서버 저장소에 등록 (② v4, ③ v2, ⑥ v2, 부하 측정 판정 v1, 엣지 테스트 벡터 재현 확인)
 - [x] 부하 측정 판정을 OTA 패키지·게이트에 넣기
-- [ ] 서버가 읽는 데이터를 demo에서 실측(파일 또는 Gateway)으로 바꾸기 (⑥이 demo 데이터 전체를 의심 구간으로 냄)
+- [x] Gateway 연결: 학습 데이터 `/api/v1/datasets/export`, 서버 AI 결과 `/api/v1/ai/results` (`core/gateway_client.py`, 가짜 Gateway로 시험)
+- [ ] 실제 Gateway(develop)와 함께 띄워 확인, 운영 서버를 `DATA_SOURCE=gateway`로 바꾸기
+- [ ] Gateway 답을 받은 뒤: 모델 업로드(`/api/v1/models`)·OTA 연결, 토큰 헤더, export의 diagnostics로 부하 측정 판정 재학습
 - [ ] ② 누설용 점수 (휴지 중 셀 간 전압 기울기)
 - [ ] 하드웨어 담당과 확인: 운전 중에도 주기적으로 부하 측정을 하는지 (부하 측정 판정에 필요)
 - [x] Ren 데이터 받기 → 사이클별 표 변환기 → ⑤ 학습·평가 (결과: `docs/results/2026-11-11_ren_rul.md`)
@@ -279,5 +290,5 @@ curl -X POST localhost:8000/train/rul -H "Content-Type: application/json" -d '{"
 - [ ] ⑤를 리그 셀에 쓰기 위한 보정 (④가 내는 상대 정전용량 추이를 ⑤ 입력 형식으로, 사이클 정의 맞추기)
 - [ ] 엣지 담당에게 `edge_ref/`(②③ 추론, OTA 에이전트)와 테스트 벡터 형식 공유
 - [ ] Gateway 담당에게 `docs/API.md`, `docs/openapi.json` 공유
-- [ ] Gateway·시계열 DB·DB가 정해지면 임시 구현 교체
+- [ ] 피드백·엣지 보고·작업 기록을 DB로 옮길지 Gateway 담당과 정하기 (`core/store.py`)
 - [ ] 서버 컨테이너 전체를 한 번에 띄우는 통합 compose를 어느 레포에 둘지 팀과 정하기

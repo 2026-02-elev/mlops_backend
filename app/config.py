@@ -17,7 +17,7 @@ def data_dir() -> Path:
 
 
 def data_source() -> str:
-    """학습 데이터 출처. demo(작은 가짜 데이터) / files(TELEMETRY_DIR의 파일) / gateway(예정)."""
+    """학습 데이터 출처. demo(작은 가짜 데이터) / files(TELEMETRY_DIR의 파일) / gateway(API Gateway export)."""
     return os.environ.get("DATA_SOURCE", "demo")
 
 
@@ -27,8 +27,34 @@ def telemetry_dir() -> Path:
 
 
 def gateway_url() -> str:
-    """API Gateway 주소. 시계열 DB·DB 조회와 OTA 등록에 쓴다. [미정]"""
+    """API Gateway 주소 (Gateway 루트, 뒤에 /api/v1/...을 붙인다).
+    같은 Docker 네트워크면 http://gateway:3000. 비어 있으면 Gateway와 주고받지 않는다."""
     return os.environ.get("GATEWAY_URL", "")
+
+
+def gateway_token() -> str:
+    """Gateway 쓰기 API 토큰. Gateway에 인증이 붙으면 넣는다 (지금은 비어 있어도 동작)."""
+    return os.environ.get("GATEWAY_TOKEN", "")
+
+
+def gateway_token_header() -> str:
+    """토큰을 담을 헤더 이름. Gateway 담당과 정하는 중이라 설정으로 둔다."""
+    return os.environ.get("GATEWAY_TOKEN_HEADER", "X-Api-Token")
+
+
+def gateway_page_limit() -> int:
+    """/datasets/export 한 번에 받을 행 수 (Gateway 상한 10000)."""
+    return int(os.environ.get("GATEWAY_PAGE_LIMIT", "10000"))
+
+
+def gateway_lookback_days() -> float:
+    """기간을 안 주고 Gateway 데이터를 읽을 때 지금부터 며칠 전까지 읽을지."""
+    return float(os.environ.get("GATEWAY_LOOKBACK_DAYS", "30"))
+
+
+def device_id() -> str:
+    """서버 AI 결과를 Gateway에 저장할 때 쓸 기본 장비 ID (요청이나 데이터에 장비 ID가 없을 때)."""
+    return os.environ.get("DEVICE_ID", "")
 
 
 def retrain_interval_min() -> float:

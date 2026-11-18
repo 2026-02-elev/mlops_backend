@@ -2,7 +2,7 @@
 
 다른 작업 세션이나 팀원이 이어서 볼 수 있도록 지금 어디까지 왔는지 적는다. 작업이 끝날 때마다 갱신한다.
 
-- 마지막 갱신: 2026-11-11
+- 마지막 갱신: 2026-11-18
 - 담당: 김영재 (MLOps, AI 모델)
 - 레포: `2026-02-elev/mlops_backend` (비공개), main (AI 모델은 PR #1로 병합)
 
@@ -17,12 +17,13 @@
 | ④ 열화 추정 | 동작. 전류 없이 상대 정전용량 |
 | ⑤ 잔여 수명 | Ren 공개 데이터로 학습·평가 (2026-11-11, 셀 단위 교차검증 평균 오차 650 사이클). lab-pc 저장소에 등록, 서버 등록은 아직 |
 | ⑥ 오토인코더 | 동작. 서버 전용, 검토용 |
-| 테스트 | 30개 통과 (Docker 컨테이너, 2026-10-28) |
+| 테스트 | 57개 통과 (lab-pc conda 환경, 2026-11-18). CI는 push마다 |
 | 모델 가져오기 | `POST /models/{name}/import` + `scripts/upload_models.py`. GPU PC에서 학습한 모델을 서버 저장소로 |
 | 팩 보정 | `POST /packs/{pack_id}/calibrate`, `GET /packs/{pack_id}/calibration`, 엣지 `OtaAgent.update_calibration()`. ② `pack_normalized` 모델 |
 | 서버 운영 모델 (노트북 Docker) | 실측으로 학습한 ② v4, ③ v2, ⑥ v2, 부하 측정 판정 `load_esr` v1 (2026-11-11, 3090 학습 → `upload_models.py`). ②③·부하 판정은 OTA 테스트 벡터가 서버 환경에서도 그대로 재현됨 (`scripts/check_deploy.py`). 이전 합성 모델은 ② v3, ③ v1, ⑥ v1 |
 | SAD 문서 | `CloudAIoT/팀프로젝트_CellGuard/소프트웨어_아키텍처_명세서_CellGuard_v0.2.docx` (2026-11-02 제출본) |
 | 실측 데이터 | 수집기 export 번들(2026-11-10, 14세션 22시간). `app/core/measured.py`로 읽고 `train_all --data <번들>`로 학습. 부하 측정 내부저항 판정 추가 |
+| Gateway 연동 | api-gateway develop PR #5의 `/api/v1/datasets/export`(학습 데이터, `DATA_SOURCE=gateway`)와 `/api/v1/ai/results`(④⑤⑥ 결과 저장) 연결 (`core/gateway_client.py`). 가짜 Gateway로 시험, 실제 Gateway와는 아직. 모델 업로드·OTA·토큰·diagnostics export는 Gateway 담당 답을 기다림 |
 
 ## 실측 결과 (리그 14세션, 2026-11-11) — [자세히](results/2026-11-11_measured.md)
 
@@ -114,7 +115,7 @@ test 3세션 (정상 1.5시간, 고장 이벤트 10\~19개씩). 라벨은 명령
 
 ## 팀 레포 (2026-02-elev)
 
-hardware, docs, arudino-firmware, data-collector, data-generator (하드웨어 담당) / api-gateway (Gateway 담당. MQTT 수신·스키마 검증은 develop, PostgreSQL 저장은 feat/db 브랜치) / cellguard-dashboard (대시보드 담당, 목업) / mlops_backend (MLOps 담당)
+hardware, docs, arudino-firmware, data-collector, data-generator (하드웨어 담당) / api-gateway (Gateway 담당. develop에 MQTT 수신·DB 저장, AI용 API `/api/v1/...`) / cellguard-dashboard (대시보드 담당) / mlops_backend (MLOps 담당) / ML_model (팀원이 실측 모델 비교 실험을 올린 레포, 가중치 일부 없음)
 
 ## 정해진 것
 
@@ -127,14 +128,15 @@ hardware, docs, arudino-firmware, data-collector, data-generator (하드웨어 �
 
 - INA219를 살지 (②④ 전류 입력)
 - 운전 중에도 주기적으로 부하 측정(CGP)을 하는지 (부하 측정 내부저항 판정이 실험 시나리오 밖에서도 돌려면 필요)
-- Gateway API: MLOps로 넘기는 경로, 수집기 업로드 형식, 대시보드용 `/cells/...`
+- Gateway 담당에게 요청한 것 (2026-11-18): `/ota/latest`의 모델 종류 구분, 배포할 버전 지정, 쓰기 API 토큰 인증(헤더 이름), export에 diagnostics(CGP·phase 결과) 포함
+- 엣지 AI 판정 형식(`ai_prediction_v1`에 셀 번호·모델 이름·원래 점수)과 OTA 경로(MLOps 직접 / Gateway 경유)를 하드웨어·Gateway 담당과 정하기
 - 대시보드 프록시 주소가 MLOps 포트(8000)를 가리키는 문제 (대시보드 담당)
 - 서버 전체 통합 compose를 어느 레포에 둘지
 
 ## 다음 할 일
 
 1. (완료 2026-10-28) RTX 3090 PC에서 합성 run 400개로 ②③⑥ 학습·평가. (완료 2026-10-30) `--use-current`, `--vary-cells` 비교, ② 팩 보정. 다음은 ③ 큰 모델(1D-CNN 등) 비교
-2. 서버가 학습 때와 같은 종류의 데이터를 읽게 하기. 지금 서버는 `DATA_SOURCE=demo`(작은 가짜 데이터)라 실측으로 학습한 ⑥ v2가 모든 구간을 의심 구간으로 낸다 (데이터가 학습 분포와 달라서 생기는 정상적인 반응). 실측 번들을 읽는 `DATA_SOURCE`를 추가하거나 Gateway 연동 후 실측으로
+2. 서버가 학습 때와 같은 종류의 데이터를 읽게 하기. (코드 완료 2026-11-18) `DATA_SOURCE=gateway`. 남은 것: 실제 Gateway(develop)와 함께 띄워 확인하고 운영 서버 설정을 `gateway`로 바꾸기. 지금은 `demo`라 ⑥ v2가 모든 구간을 의심 구간으로 냄
 3. (완료 2026-11-11) 리그 데이터로 재학습·평가, 서버 저장소 등록, 부하 측정 판정 OTA·게이트 연결.
    남은 것: ② 휴지 중 셀 간 전압 기울기 점수(누설), 수집기 1.3.3·펌웨어 0.1.9 코드가 GitHub에 올라오면 입력 형식 재확인
 4. (완료 2026-11-11) Ren 데이터로 ⑤ 학습·평가. 남은 것: 서버 저장소 등록, 리그 셀에 쓰기 위한 보정

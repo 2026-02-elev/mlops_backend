@@ -90,6 +90,10 @@ class RulRequest(BaseModel):
     cycle: list[float] = Field(description="사이클 번호 (오름차순)")
     capacitance_f: list[float] = Field(description="사이클별 정전용량 (F)")
     esr_ohm: list[float] = Field(description="사이클별 내부저항 (Ω)")
+    device_id: str | None = Field(None, description="결과를 Gateway에 저장할 장비 ID. 비우면 DEVICE_ID 설정")
+
+
+_DEVICE = "결과를 Gateway에 저장할 장비 ID. 비우면 데이터의 장비 ID, 그것도 없으면 DEVICE_ID 설정"
 
 
 class CellQuery(BaseModel):
@@ -97,9 +101,11 @@ class CellQuery(BaseModel):
     cell: int = Field(1, ge=1, le=4, description="셀 번호 1~4")
     start: datetime | None = None
     end: datetime | None = None
+    device_id: str | None = Field(None, description=_DEVICE)
 
 
 class PackQuery(BaseModel):
     pack_id: str = "pack-01"
     start: datetime | None = None
     end: datetime | None = None
+    device_id: str | None = Field(None, description=_DEVICE)

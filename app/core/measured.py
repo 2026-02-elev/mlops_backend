@@ -107,7 +107,8 @@ def _cycle_run(recs: list[dict], labs: list[dict], session: str, cycle, split: s
     has_fault = bool(label.any())
     ambiguous = np.array([has_fault and p in AFTER_PHASES for p in phases])
     scen = next((r.get("scenario_id") for r in recs if r.get("scenario_id")), None)
-    run.update({"label": label, "exclude": exclude, "ambiguous": ambiguous,
+    run.update({"label": label, "exclude": exclude, "ambiguous": ambiguous, "device_id": recs[0].get("device_id"),
+                "pack_id": recs[0].get("pack_id"),
                 "source": "measured_fault_injection" if has_fault else recs[0].get("source", "measured_normal"),
                 "event_grace_s": EVENT_GRACE_S,
                 "params": {"session_id": session, "cycle_id": cycle, "scenario_id": scen,
@@ -160,17 +161,15 @@ def load_tests(loaded: list[dict], records: list[dict], splits: dict[str, str]) 
     return out
 
 
-def read_bundle(path) -> dict:
-    """{"runs": cycle run 목록, "load_tests": 부하 측정 쌍 목록, "summary": 개요}."""
-    path = Path(path)
-    records = [r for r in _read_jsonl(path / "all_observations.jsonl")
-               if r.get("schema_version") == "normalized_sample_v1"]
-    labels = _read_labels(path)
+def runs_from_records(records: list[dict], labels: dict | None = None) -> tuple[list[dict], dict[str, str]]:
+    """normalized_sample_v1 레코드 목록 → (cycle run 목록, 세션별 분할). 파일 번들과 Gateway export가 같이 쓴다.
+    labels(sample_id → 라벨 CSV 행)가 없으면 레코드의 fault_requested와 record_status로 라벨·제외를 정한다."""
+    labels = labels or {}
+    records = [r for r in records if r.get("schema_version") == "normalized_sample_v1"]
     by_session = defaultdict(list)
     for r in records:
         by_session[r["run_id"]].append(r)
     splits = assign_splits({k: len(v) for k, v in by_session.items()})
-
     runs = []
     for session in sorted(by_session):
         recs = sorted(by_session[session], key=lambda r: (r.get("nano_boot_epoch", 0), r.get("t_sim_s") or 0.0))
@@ -184,6 +183,17 @@ def read_bundle(path) -> dict:
                 continue
             labs = [sample_label(r, labels.get(r.get("sample_id"))) for r in chunk]
             runs.append(_cycle_run(chunk, labs, session, chunk[0].get("cycle_id"), splits[session]))
+    return runs, splits
+
+
+def read_bundle(path) -> dict:
+    """{"runs": cycle run 목록, "load_tests": 부하 측정 쌍 목록, "summary": 개요}."""
+    path = Path(path)
+    records = [r for r in _read_jsonl(path / "all_observations.jsonl")
+               if r.get("schema_version") == "normalized_sample_v1"]
+    labels = _read_labels(path)
+    runs, splits = runs_from_records(records, labels)
+    by_session = splits
 
     loaded_path = path / "all_loaded_observations.jsonl"
     tests = load_tests(_read_jsonl(loaded_path), records, splits) if loaded_path.exists() else []

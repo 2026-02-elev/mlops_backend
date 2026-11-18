@@ -182,3 +182,4 @@
 | `dataset` | ren / synthetic / null |  | ⑤ 잔여 수명 학습 데이터. ren(기본, Ren SCs) / synthetic(코드 확인용 가짜 곡선) |
 | `use_current` | boolean / null |  | ② ③에서 팩 전류(INA219)를 입력으로 쓸지. 기본 false (INA219 미확보) |
 | `pack_normalized` | boolean / null |  | ② 팩 보정 모델로 학습할지. 리그마다 POST /packs/{pack_id}/calibrate로 구한 보정값과 함께 쓴다 |
+| `classifier_head` | single_label / multilabel / null |  | ③ 고장 분류기만 사용. 비우면 single_label(기존 softmax 4클래스, argmax). multilabel은 ESR/LEAK/HEAT 독립 sigmoid. 복합 장애 실측 성능은 검증되지 않았고, val_macro_f1을 넣지 않아 기존 게이트로는 승격되지 않는다 |

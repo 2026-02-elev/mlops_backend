@@ -20,6 +20,7 @@
 | `GET` | `/models/{name}/{version}` | 한 버전의 manifest (단계, 체크섬, 성능, 입력 사양, 학습 데이터 범위, 게이트 판정). | - | 200 | - |
 | `POST` | `/models/{name}/{version}/evaluate` | 게이트 판정만 해본다. 승격은 하지 않는다. | - | 200 | - |
 | `POST` | `/models/{name}/{version}/promote` | 게이트를 통과하면 운영(production)으로 올린다. OTA로 엣지에 내려갈 대상이 된다. | - | 200 | 409 |
+| `POST` | `/models/{name}/{version}/gateway-sync` | 운영 중인 엣지 모델을 Gateway OTA에 다시 등록·배포 지정한다 (승격 때 Gateway가 꺼져 있었던 경우). | - | 200 | 409 |
 | `GET` | `/models/{name}/{version}/package` | OTA 패키지(zip). 응답 헤더 X-Package-SHA256으로 받은 파일이 깨지지 않았는지 확인한다. | - | 200 | - |
 
 ## 학습
@@ -34,9 +35,9 @@
 
 | 메서드 | 경로 | 설명 | 요청 본문 | 성공 | 그 외 응답 |
 | --- | --- | --- | --- | --- | --- |
-| `POST` | `/predict/degradation` | ④ 열화 추세: 충전·방전 구간별 정전용량·내부저항 추정. 팩 전류가 없으면 팩 평균 대비 상대값. | CellQuery | 200 | - |
+| `POST` | `/predict/degradation` | ④ 열화 추세: 충전·방전 구간별 정전용량·내부저항 추정. 팩 전류가 없으면 팩 평균 대비 상대값. | CellQuery | 200 | 404, 502 |
 | `POST` | `/predict/rul` | ⑤ 잔여 수명: 한 셀의 열화 이력으로 남은 사이클 수와 95% 신뢰구간을 낸다. | RulRequest | 200 | 409 |
-| `POST` | `/predict/anomaly` | ⑥ 오토인코더: 정상 패턴으로 복원되지 않는 구간을 검토용 의심 구간으로 낸다 (시작·끝·최대 오차·의심 셀). | PackQuery | 200 | 409 |
+| `POST` | `/predict/anomaly` | ⑥ 오토인코더: 정상 패턴으로 복원되지 않는 구간을 검토용 의심 구간으로 낸다 (시작·끝·최대 오차·의심 셀). | PackQuery | 200 | 409, 404, 502 |
 
 ## 피드백
 
@@ -77,6 +78,7 @@
 | `cell` | integer |  | 셀 번호 1~4 |
 | `start` | string / null |  |  |
 | `end` | string / null |  |  |
+| `device_id` | string / null |  | 결과를 Gateway에 저장할 장비 ID. 비우면 데이터의 장비 ID, 그것도 없으면 DEVICE_ID 설정 |
 
 ### EdgeVersionReport
 
@@ -131,6 +133,7 @@
 | `data_range` | object |  | 어떤 데이터로 학습했는지 (팩, 기간, 샘플 수, 출처) |
 | `files` | object |  | 패키지에 들어가는 파일별 SHA-256. 엣지가 OTA 적용 전에 검증한다 |
 | `gate` | GateDecision / null |  |  |
+| `gateway` | object / null |  | 운영 승격 때 Gateway OTA에 등록·배포 지정한 결과 (엣지 모델만) |
 
 ### ModelList
 
@@ -145,6 +148,7 @@
 | `pack_id` | string |  |  |
 | `start` | string / null |  |  |
 | `end` | string / null |  |  |
+| `device_id` | string / null |  | 결과를 Gateway에 저장할 장비 ID. 비우면 데이터의 장비 ID, 그것도 없으면 DEVICE_ID 설정 |
 
 ### RulRequest
 
@@ -155,6 +159,7 @@
 | `cycle` | list[number] | 예 | 사이클 번호 (오름차순) |
 | `capacitance_f` | list[number] | 예 | 사이클별 정전용량 (F) |
 | `esr_ohm` | list[number] | 예 | 사이클별 내부저항 (Ω) |
+| `device_id` | string / null |  | 결과를 Gateway에 저장할 장비 ID. 비우면 DEVICE_ID 설정 |
 
 ### TrainJob
 

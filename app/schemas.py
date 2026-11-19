@@ -34,6 +34,7 @@ class Manifest(BaseModel):
     data_range: dict = Field({}, description="어떤 데이터로 학습했는지 (팩, 기간, 샘플 수, 출처)")
     files: dict[str, str] = Field({}, description="패키지에 들어가는 파일별 SHA-256. 엣지가 OTA 적용 전에 검증한다")
     gate: GateDecision | None = None
+    gateway: dict | None = Field(None, description="운영 승격 때 Gateway OTA에 등록·배포 지정한 결과 (엣지 모델만)")
 
 
 class ModelList(BaseModel):
@@ -90,6 +91,10 @@ class RulRequest(BaseModel):
     cycle: list[float] = Field(description="사이클 번호 (오름차순)")
     capacitance_f: list[float] = Field(description="사이클별 정전용량 (F)")
     esr_ohm: list[float] = Field(description="사이클별 내부저항 (Ω)")
+    device_id: str | None = Field(None, description="결과를 Gateway에 저장할 장비 ID. 비우면 DEVICE_ID 설정")
+
+
+_DEVICE = "결과를 Gateway에 저장할 장비 ID. 비우면 데이터의 장비 ID, 그것도 없으면 DEVICE_ID 설정"
 
 
 class CellQuery(BaseModel):
@@ -97,9 +102,11 @@ class CellQuery(BaseModel):
     cell: int = Field(1, ge=1, le=4, description="셀 번호 1~4")
     start: datetime | None = None
     end: datetime | None = None
+    device_id: str | None = Field(None, description=_DEVICE)
 
 
 class PackQuery(BaseModel):
     pack_id: str = "pack-01"
     start: datetime | None = None
     end: datetime | None = None
+    device_id: str | None = Field(None, description=_DEVICE)

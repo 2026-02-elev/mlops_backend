@@ -363,6 +363,61 @@
         }
       }
     },
+    "/models/{name}/{version}/gateway-sync": {
+      "post": {
+        "tags": [
+          "모델 저장소"
+        ],
+        "summary": "Gateway Sync",
+        "description": "운영 중인 엣지 모델을 Gateway OTA에 다시 등록·배포 지정한다 (승격 때 Gateway가 꺼져 있었던 경우).\n결과는 manifest의 gateway 칸에 남는다.",
+        "operationId": "gateway_sync_models__name___version__gateway_sync_post",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Name"
+            }
+          },
+          {
+            "name": "version",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Version"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Manifest"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "운영 버전이 아님"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/models/{name}/{version}/package": {
       "get": {
         "tags": [
@@ -600,6 +655,12 @@
               }
             }
           },
+          "404": {
+            "description": "기간·장비에 해당하는 데이터가 없음"
+          },
+          "502": {
+            "description": "DATA_SOURCE=gateway인데 Gateway에서 데이터를 받지 못함"
+          },
           "422": {
             "description": "Validation Error",
             "content": {
@@ -685,6 +746,12 @@
           },
           "409": {
             "description": "운영 중인 ⑥ 모델이 없음"
+          },
+          "404": {
+            "description": "기간·장비에 해당하는 데이터가 없음"
+          },
+          "502": {
+            "description": "DATA_SOURCE=gateway인데 Gateway에서 데이터를 받지 못함"
           },
           "422": {
             "description": "Validation Error",
@@ -1066,6 +1133,18 @@
               }
             ],
             "title": "End"
+          },
+          "device_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Device Id",
+            "description": "결과를 Gateway에 저장할 장비 ID. 비우면 데이터의 장비 ID, 그것도 없으면 DEVICE_ID 설정"
           }
         },
         "type": "object",
@@ -1349,6 +1428,19 @@
                 "type": "null"
               }
             ]
+          },
+          "gateway": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Gateway",
+            "description": "운영 승격 때 Gateway OTA에 등록·배포 지정한 결과 (엣지 모델만)"
           }
         },
         "type": "object",
@@ -1407,6 +1499,18 @@
               }
             ],
             "title": "End"
+          },
+          "device_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Device Id",
+            "description": "결과를 Gateway에 저장할 장비 ID. 비우면 데이터의 장비 ID, 그것도 없으면 DEVICE_ID 설정"
           }
         },
         "type": "object",
@@ -1437,6 +1541,18 @@
             "type": "array",
             "title": "Esr Ohm",
             "description": "사이클별 내부저항 (Ω)"
+          },
+          "device_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Device Id",
+            "description": "결과를 Gateway에 저장할 장비 ID. 비우면 DEVICE_ID 설정"
           }
         },
         "type": "object",

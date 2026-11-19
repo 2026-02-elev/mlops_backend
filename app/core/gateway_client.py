@@ -1,14 +1,21 @@
-"""API Gateway와 주고받기 (api-gateway develop PR #5, /api/v1). 표준 라이브러리만 쓴다.
+"""API Gateway와 주고받기 (api-gateway develop PR #5·#8, /api/v1). 표준 라이브러리만 쓴다.
 
 MLOps가 부르는 Gateway API
-    GET  /api/v1/datasets/export   재학습용 원본 데이터 (PostgreSQL). 한 번에 최대 10000행이라 나눠 받는다
-    POST /api/v1/ai/results        서버 AI 결과 저장 (ai_result_v1: ④ 열화, ⑤ 잔여 수명, ⑥ 의심 구간)
+    GET  /api/v1/datasets/export            재학습용 원본 (텔레메트리, 고장 이벤트, diagnostics). 한 번에 최대 10000행이라 나눠 받는다
+    POST /api/v1/ai/results                 서버 AI 결과 저장 (ai_result_v1: ④ 열화, ⑤ 잔여 수명, ⑥ 의심 구간)   [MLOps 토큰]
+    POST /api/v1/models                     엣지 모델 패키지 등록 (multipart: model, model_name, model_version, metadata) [MLOps 토큰]
+    PUT  /api/v1/ota/targets/{model_name}   모델 종류별 배포 버전 지정 (롤백도 같은 요청)                          [MLOps 토큰]
 
 나눠 받기: Gateway에 다음 페이지 표시가 없어서, 마지막 행의 시각을 다음 요청의 start로 다시 주고
 (run_id, sample_at)으로 중복을 거른다. Gateway가 sample_at, run_id 순으로 정렬하고 start를 포함(>=)하므로 빠지는 행이 없다.
 같은 시각의 행이 한 페이지보다 많으면 더 나아갈 수 없어서 오류를 낸다 (실제로는 run 수만큼만 겹친다).
+diagnostics는 페이지마다 그 페이지 run들의 기록이 다시 오므로 diagnostic_hash로 중복을 거른다.
 
-토큰: Gateway 쓰기 API에 인증이 붙으면 GATEWAY_TOKEN을 GATEWAY_TOKEN_HEADER 헤더로 보낸다 (헤더 이름은 Gateway 담당과 정하는 중).
+토큰: Gateway는 `Authorization: Bearer <MLOPS_API_TOKEN>`을 받는다. GATEWAY_TOKEN에 그 값을 넣는다.
+
+모델 이름: MLOps(residual, classifier, load_esr)와 Gateway(residual, fault_classifier, load_classifier)가 다르다.
+Gateway의 model_version은 모든 종류에서 유일해야 해서 `{Gateway 이름}-{MLOps 버전}`(예: fault_classifier-v2)으로 올린다.
+올리는 파일은 MLOps OTA 패키지 zip 그대로다 (manifest, 파일별 체크섬, 테스트 벡터). Gateway 허용 확장자에 맞춰 .bin으로 보낸다.
 """
 import json
 import time
@@ -31,31 +38,42 @@ class GatewayError(RuntimeError):
         self.status = status
 
 
+GATEWAY_MODEL_NAMES = {"residual": "residual", "classifier": "fault_classifier", "load_esr": "load_classifier"}
+
+
 def enabled() -> bool:
     return bool(config.gateway_url())
 
 
-def _headers(write: bool) -> dict:
+def _headers(content_type: str | None) -> dict:
     h = {"Accept": "application/json"}
-    if write:
-        h["Content-Type"] = "application/json"
-    if config.gateway_token():
-        h[config.gateway_token_header()] = config.gateway_token()
+    if content_type:
+        h["Content-Type"] = content_type
+    token = config.gateway_token()
+    if token:
+        name = config.gateway_token_header()
+        if name.lower() == "authorization" and not token.lower().startswith("bearer "):
+            token = f"Bearer {token}"
+        h[name] = token
     return h
 
 
-def _request(method: str, path: str, params: dict | None = None, body: dict | None = None) -> tuple[int, dict]:
-    """(상태 코드, JSON 본문). 연결 실패와 5xx는 짧게 쉬었다가 다시 시도하고, 4xx는 바로 돌려준다."""
+def _request(method: str, path: str, params: dict | None = None, body: dict | None = None,
+             raw: bytes | None = None, content_type: str | None = None) -> tuple[int, dict]:
+    """(상태 코드, JSON 본문). 연결 실패와 5xx는 짧게 쉬었다가 다시 시도하고, 4xx는 바로 돌려준다.
+    body는 JSON으로, raw는 content_type과 함께 그대로 보낸다 (모델 업로드 multipart)."""
     base = config.gateway_url().rstrip("/")
     if not base:
         raise GatewayError("GATEWAY_URL이 비어 있음")
     url = base + API + path
     if params:
         url += "?" + urllib.parse.urlencode({k: v for k, v in params.items() if v is not None})
-    data = None if body is None else json.dumps(body, ensure_ascii=False).encode("utf-8")
+    if body is not None:
+        raw, content_type = json.dumps(body, ensure_ascii=False).encode("utf-8"), "application/json"
+    data = raw
     last = None
     for attempt in range(RETRIES):
-        req = urllib.request.Request(url, data=data, method=method, headers=_headers(body is not None))
+        req = urllib.request.Request(url, data=data, method=method, headers=_headers(content_type))
         try:
             with urllib.request.urlopen(req, timeout=TIMEOUT_S) as r:
                 return r.status, json.loads(r.read() or b"{}")
@@ -98,11 +116,12 @@ def default_range(start=None, end=None) -> tuple[str, str]:
 
 def export_dataset(start=None, end=None, device_id: str | None = None, run_id: str | None = None,
                    page_limit: int | None = None) -> dict:
-    """{"samples": [{run_id, sample_at, record_status, payload}], "runs": [...], "fault_events": [...], "pages": n}.
+    """{"samples": [{run_id, sample_at, record_status, payload}], "runs", "fault_events", "diagnostics", "pages"}.
     기간을 끝까지 나눠 받아 합친다."""
     start, end = default_range(start, end)
     limit = page_limit or config.gateway_page_limit()
     seen, samples, runs, events, ev_ids = set(), [], {}, [], set()
+    diags, diag_ids = [], set()
     cur, pages = start, 0
     while True:
         status, body = _request("GET", "/datasets/export",
@@ -126,12 +145,18 @@ def export_dataset(start=None, end=None, device_id: str | None = None, run_id: s
             if e.get("event_id") not in ev_ids:
                 ev_ids.add(e.get("event_id"))
                 events.append(e)
+        for d in data.get("diagnostics") or []:
+            key = d.get("diagnostic_hash") or json.dumps(d.get("payload"), sort_keys=True)
+            if key not in diag_ids:
+                diag_ids.add(key)
+                diags.append(d)
         if len(page) < limit:
             break
         if new == 0:
             raise GatewayError(f"같은 시각({cur})의 행이 한 페이지({limit}행)보다 많아 더 받을 수 없음")
         cur = page[-1]["sample_at"]
-    return {"samples": samples, "runs": list(runs.values()), "fault_events": events, "pages": pages}
+    return {"samples": samples, "runs": list(runs.values()), "fault_events": events, "diagnostics": diags,
+            "pages": pages}
 
 
 def make_ai_result(kind: str, results: dict, device_id: str, model_version: str, run_id: str | None = None,
@@ -171,3 +196,70 @@ def post_ai_result(doc: dict) -> dict:
         raise GatewayError(f"/ai/results {status}: {body.get('error', body)} {body.get('details', '')}".strip(), status)
     return {"status": status, "created": bool(body.get("created", status == 201)),
             "result_id": body.get("result_id", doc["result_id"])}
+
+
+# ---- 엣지 모델 배포 (Gateway OTA) ----
+
+def gateway_version(name: str, version: str) -> str:
+    return f"{GATEWAY_MODEL_NAMES[name]}-{version}"
+
+
+def _multipart(fields: dict, file_field: str, filename: str, data: bytes) -> tuple[bytes, str]:
+    boundary = f"----cellguard{uuid.uuid4().hex}"
+    out = []
+    for k, v in fields.items():
+        out.append(f'--{boundary}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n'.encode("utf-8"))
+    out.append(f'--{boundary}\r\nContent-Disposition: form-data; name="{file_field}"; filename="{filename}"\r\n'
+               f"Content-Type: application/octet-stream\r\n\r\n".encode("utf-8"))
+    out.append(data)
+    out.append(f"\r\n--{boundary}--\r\n".encode("utf-8"))
+    return b"".join(out), f"multipart/form-data; boundary={boundary}"
+
+
+def register_model(name: str, version: str, package: bytes, metadata: dict) -> dict:
+    """POST /models. 이미 같은 버전이 있으면(409) 새로 올리지 않고 already=true. 그 밖의 4xx는 GatewayError."""
+    gv = gateway_version(name, version)
+    body, ctype = _multipart({"model_name": GATEWAY_MODEL_NAMES[name], "model_version": gv,
+                              "metadata": json.dumps(metadata, ensure_ascii=False)},
+                             "model", f"{gv}.bin", package)
+    status, resp = _request("POST", "/models", raw=body, content_type=ctype)
+    if status == 201:
+        return {"model_version": gv, "registered": True, "already": False}
+    if status == 409:
+        return {"model_version": gv, "registered": False, "already": True}
+    raise GatewayError(f"/models {status}: {resp.get('error', resp)}", status)
+
+
+def set_target(name: str, version: str) -> dict:
+    """PUT /ota/targets/{model_name}: 엣지가 받을 버전을 이 버전으로 (롤백도 같은 요청)."""
+    gname, gv = GATEWAY_MODEL_NAMES[name], gateway_version(name, version)
+    status, resp = _request("PUT", f"/ota/targets/{gname}", body={"model_version": gv})
+    if status != 200:
+        raise GatewayError(f"/ota/targets/{gname} {status}: {resp.get('error', resp)}", status)
+    return {"model_name": gname, "model_version": gv, "updated_at": resp.get("updated_at")}
+
+
+def sync_promoted(name: str, version: str) -> dict:
+    """운영으로 올린 엣지 모델을 Gateway에 등록하고 배포 버전으로 지정한다. 예외를 내지 않고 결과를 돌려준다.
+    ④⑤⑥은 서버 전용이라 엣지 배포 대상이 아니다."""
+    if not enabled():
+        return {"synced": False, "reason": "GATEWAY_URL이 비어 있어 보내지 않음"}
+    if name not in GATEWAY_MODEL_NAMES:
+        return {"synced": False, "reason": f"{name}은 서버 전용 모델이라 엣지 배포 대상이 아님"}
+    from app.core import packaging, registry    # registry → gateway_client 순환을 피한다
+    m = registry.get(name, version)
+    built = packaging.build(name, version)
+    if m is None or built is None:
+        return {"synced": False, "reason": f"{name} {version} 모델이 없음"}
+    data, sha = built
+    metadata = {"mlops_name": name, "mlops_version": version, "package": "cellguard_ota_zip", "package_sha256": sha,
+                "metrics": {k: v for k, v in (m.get("metrics") or {}).items() if isinstance(v, (int, float, str))},
+                "gate_passed": (m.get("gate") or {}).get("passed"), "data_sources": (m.get("data_range") or {}).get("sources")}
+    try:
+        reg = register_model(name, version, data, metadata)
+        target = set_target(name, version)
+    except GatewayError as e:
+        return {"synced": False, "status": e.status, "reason": str(e), "at": _iso(datetime.now(timezone.utc))}
+    if reg["already"]:   # 롤백 등으로 이미 등록된 버전: Gateway에 있는 파일은 처음 올린 것이므로 그 체크섬을 남긴다
+        sha = (m.get("gateway") or {}).get("package_sha256") or sha
+    return {"synced": True, **reg, "target": target, "package_sha256": sha, "at": _iso(datetime.now(timezone.utc))}

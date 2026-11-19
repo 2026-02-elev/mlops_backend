@@ -4,7 +4,7 @@ import zipfile
 
 from fastapi import APIRouter, HTTPException, Request, Response
 
-from app.core import gate, packaging, registry
+from app.core import deploy, gate, packaging, registry
 from app.schemas import GateDecision, Manifest, ModelList, ModelName
 
 router = APIRouter(prefix="/models", tags=["모델 저장소"])
@@ -41,7 +41,7 @@ async def import_model(name: ModelName, request: Request, promote: bool = False)
         raise HTTPException(400, f"패키지를 들일 수 없음: {e}")
     decision = gate.evaluate(name, manifest["version"])
     if promote and decision["passed"]:
-        return registry.promote(name, manifest["version"])
+        return deploy.promote(name, manifest["version"])
     return registry.get(name, manifest["version"])
 
 
@@ -83,7 +83,20 @@ def promote(name: str, version: str, force: bool = False):
             raise HTTPException(409, {"message": "게이트 탈락", "gate": decision})
         decision["forced"] = True
         registry.update(name, version, gate=decision)
-    return registry.promote(name, version)
+    return deploy.promote(name, version)
+
+
+@router.post("/{name}/{version}/gateway-sync", response_model=Manifest,
+             responses={409: {"description": "운영 버전이 아님"}})
+def gateway_sync(name: str, version: str):
+    """운영 중인 엣지 모델을 Gateway OTA에 다시 등록·배포 지정한다 (승격 때 Gateway가 꺼져 있었던 경우).
+    결과는 manifest의 gateway 칸에 남는다."""
+    m = registry.get(name, version)
+    if m is None:
+        raise _not_found(name, version)
+    if m.get("stage") != "production":
+        raise HTTPException(409, f"{name} {version}은 운영 버전이 아님. 운영 버전만 엣지 배포 대상으로 올린다")
+    return deploy.sync(name, version)
 
 
 @router.get("/{name}/{version}/package", response_class=Response,

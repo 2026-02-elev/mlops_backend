@@ -29,7 +29,9 @@ def build(name: str, version: str) -> tuple[bytes, str] | None:
         return None
     fnames = manifest.get("files") or {"model.json": manifest["sha256"]}
     files = {fname: registry.read_file(name, version, fname) for fname in sorted(fnames)}
-    files["manifest.json"] = json.dumps(manifest, ensure_ascii=False, indent=2).encode("utf-8")
+    # Gateway 등록 기록은 엣지에 필요 없고, 넣으면 등록한 뒤 패키지 체크섬이 바뀐다
+    packed = {k: v for k, v in manifest.items() if k != "gateway"}
+    files["manifest.json"] = json.dumps(packed, ensure_ascii=False, indent=2).encode("utf-8")
 
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:

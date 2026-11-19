@@ -33,13 +33,13 @@ def gateway_url() -> str:
 
 
 def gateway_token() -> str:
-    """Gateway 쓰기 API 토큰. Gateway에 인증이 붙으면 넣는다 (지금은 비어 있어도 동작)."""
+    """Gateway 쓰기 API 토큰 (Gateway의 MLOPS_API_TOKEN과 같은 값). 모델 등록·배포 버전 지정·AI 결과 저장에 필요."""
     return os.environ.get("GATEWAY_TOKEN", "")
 
 
 def gateway_token_header() -> str:
-    """토큰을 담을 헤더 이름. Gateway 담당과 정하는 중이라 설정으로 둔다."""
-    return os.environ.get("GATEWAY_TOKEN_HEADER", "X-Api-Token")
+    """토큰을 담을 헤더. 기본은 Gateway 방식인 `Authorization: Bearer <토큰>`."""
+    return os.environ.get("GATEWAY_TOKEN_HEADER", "Authorization")
 
 
 def gateway_page_limit() -> int:

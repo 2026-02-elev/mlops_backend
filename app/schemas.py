@@ -34,6 +34,7 @@ class Manifest(BaseModel):
     data_range: dict = Field({}, description="어떤 데이터로 학습했는지 (팩, 기간, 샘플 수, 출처)")
     files: dict[str, str] = Field({}, description="패키지에 들어가는 파일별 SHA-256. 엣지가 OTA 적용 전에 검증한다")
     gate: GateDecision | None = None
+    gateway: dict | None = Field(None, description="운영 승격 때 Gateway OTA에 등록·배포 지정한 결과 (엣지 모델만)")
 
 
 class ModelList(BaseModel):

@@ -82,6 +82,10 @@ def test_bundle_splits_cycles_and_maps_commanded_labels(tmp_path, with_labels):
 def test_sessions_split_in_time_order():
     s = measured.assign_splits({"run-3": 20, "run-1": 60, "run-2": 20})
     assert s == {"run-1": "train", "run-2": "val", "run-3": "test"}
+    # 실제 Gateway 확인에서 나온 경우: 비율만으로는 train, train, test가 되어 val이 비고 게이트가 승격하지 않았다
+    s = measured.assign_splits({"run-1": 2988, "run-2": 1710, "run-3": 789})
+    assert s == {"run-1": "train", "run-2": "val", "run-3": "test"}
+    assert set(measured.assign_splits({"run-1": 50, "run-2": 50}).values()) == {"train"}   # 세션 둘은 그대로
 
 
 def test_event_grace_extends_detection_after_short_injection():

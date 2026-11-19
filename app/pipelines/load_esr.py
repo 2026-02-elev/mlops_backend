@@ -1,12 +1,16 @@
-"""부하 측정 ESR 판정 학습·평가 (실측 번들의 부하 측정 쌍, app/core/measured.py load_tests).
+"""부하 측정 ESR 판정 학습·평가 (부하 측정 쌍, app/core/measured.py load_tests).
+
+데이터: 실측 번들(scripts/train_all.py) 또는 Gateway export의 diagnostics(POST /train/load_esr, DATA_SOURCE=gateway).
 
 순서
   1. train의 정상 부하(control_load)로 셀별 상대 강하의 평균·표준편차를 구한다
   2. 임계값 = max(MIN_THRESHOLD, val 정상 부하 최대 z × THRESHOLD_MARGIN)  (② 잔차와 같은 규칙)
   3. test에서 정상 부하 오경보율, ESR 주입 측정의 대상 셀 탐지율, 이벤트(cycle) 단위 탐지율과 셀 식별 정확도를 낸다
+ESR 셀이 둘 이상인 부하(복합 고장, 라벨 -1)는 학습·평가에 쓰지 않는다.
 """
 import numpy as np
 
+from app.core import data_client
 from app.edge_ref.load_check import LoadEsrCheck, relative_drop_mv
 
 MIN_THRESHOLD = 4.0
@@ -78,3 +82,9 @@ def train_on(tests: list[dict]) -> dict:
             "input_spec": {"cells": 4, "record": "CGP 부하 측정 + 직전 휴지 CGT", "channels": ["v_rest", "v_load"]},
             "data_range": {"load_tests": len(tests), "sources": ["measured_fault_injection", "measured_normal"]},
             "extra_files": {"test_vectors.json": test_vectors(model, by["test"] or by["val"] or by["train"])}}
+
+
+def train(params: dict) -> dict:
+    """서버 학습 (POST /train/load_esr). DATA_SOURCE=gateway에서 부하 측정 쌍을 받아 학습한다."""
+    tests = data_client.load_tests(params.get("pack_id", "pack-01"), params.get("start"), params.get("end"))
+    return train_on(tests)

@@ -9,7 +9,7 @@ import uuid
 from datetime import datetime, timezone
 
 from app.config import data_dir
-from app.core import gate, registry
+from app.core import deploy, gate, registry
 from app.pipelines import PIPELINES
 
 _lock = threading.Lock()
@@ -86,7 +86,7 @@ def run(job_id: str, model: str, params: dict) -> None:
             fields["gate"] = decision
             fields["promoted"] = decision["passed"]
             if decision["passed"]:
-                registry.promote(model, manifest["version"])
+                deploy.promote(model, manifest["version"])
         _update(job_id, status="succeeded", finished_at=_now(), **fields)
     except Exception as e:  # 실패해도 서버는 살아 있고, 원인은 작업 기록으로 확인한다
         _update(job_id, status="failed", error=f"{type(e).__name__}: {e}", finished_at=_now())

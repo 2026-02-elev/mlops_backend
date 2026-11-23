@@ -11,8 +11,10 @@
   4. 가중치를 JSON 배열로 내보낸다. 엣지는 numpy로 순전파만 한다 (ADR-011)
 
 기본 train() / train_on()은 softmax 단일 레이블이다. 기존 모델 파일·게이트·OTA 테스트 벡터를 유지한다.
-멀티레이블 학습 라벨은 셀·시점당 정수 하나라 한 행의 정답 비트는 최대 하나다.
+정수 라벨만 있는 run(합성, 2026-11 실측 번들)이면 멀티레이블 학습 라벨은 한 행의 정답 비트가 최대 하나다.
 그 학습으로 복합 장애 실측 성능이 나왔다고 보지 않는다.
+run에 label_multi (T,4,3)가 있으면(2026-11-21 실측 복합 고장 데이터셋, core/fault_dataset.py)
+멀티레이블은 그 multi-hot을 그대로 정답으로 쓰고, softmax는 한 셀에 고장이 둘 이상인 창을 뺀다.
 """
 import numpy as np
 
@@ -38,42 +40,76 @@ N_TEST_VECTOR_STEPS = 90
 
 
 def windows(run: dict, residual_model: dict, stride: int = STRIDE_S, use_current: bool = False,
-            window_s: int = WINDOW_S, min_since_onset_s: int = MIN_SINCE_ONSET_S):
-    """(특징 (N,17), 라벨 (N,), 메타 [(run_id, 끝 인덱스, 셀)]). 엣지 FaultClassifier와 같은 규칙."""
+            window_s: int = WINDOW_S, min_since_onset_s: int = MIN_SINCE_ONSET_S, multi: bool = False):
+    """(특징 (N,17), 라벨 (N,) 또는 multi면 (N,3) multi-hot, 메타 [(run_id, 끝 인덱스, 셀)]). 엣지 FaultClassifier와 같은 규칙.
+
+    run에 label_multi (T,4,3)가 있으면(실측 복합 고장 데이터셋) 그 값으로 창 라벨과 "최근 라벨이 같은지"를 정한다.
+    softmax(multi=False)는 한 셀에 고장이 둘 이상인 창을 담을 수 없어서 뺀다."""
     s = score_run(residual_model, run)
     z = s["z"]
     reg = telemetry.regime(run["charge"], run["discharge"])
     cur = run["i"] if use_current else np.full(len(run["t"]), np.nan)
     X, y, meta = [], [], []
     lab = run["label"]
+    labm = run.get("label_multi")
+    amb_cell = run.get("ambiguous_cell")         # 셀마다 애매한 시점이 있으면 시점 전체 대신 셀별로 뺀다
     for e in range(window_s - 1, len(run["t"]), stride):
         sl = slice(e - window_s + 1, e + 1)
         if s["valid"][sl].mean() < MIN_VALID_FRAC:
             continue
-        if run["ambiguous"] is not None and run["ambiguous"][max(0, e - 4):e + 1].any():
+        if amb_cell is None and run["ambiguous"] is not None and run["ambiguous"][max(0, e - 4):e + 1].any():
             continue
         if not telemetry.usable(run)[sl].all():       # 센서·통신 고장 구간은 라벨을 믿을 수 없다
             continue
         f = window_features(run["t"][sl], run["v"][sl], z[sl], reg[sl], run["temp"][sl], cur[sl])
         for k in range(f.shape[0]):
-            if lab is not None:
+            if amb_cell is not None and amb_cell[max(0, e - 4):e + 1, k].any():
+                continue
+            if labm is not None:
+                recent = labm[max(0, e - min_since_onset_s + 1):e + 1, k]
+                if (recent != recent[-1]).any() or (not multi and int(recent[-1].sum()) >= 2):
+                    continue
+            elif lab is not None:
                 recent = lab[max(0, e - min_since_onset_s + 1):e + 1, k]
                 if (recent != recent[-1]).any():
                     continue
             X.append(f[k])
-            y.append(int(lab[e, k]) if lab is not None else 0)
+            if multi:
+                y.append(labm[e, k].astype(float) if labm is not None
+                         else integer_labels_to_multihot([int(lab[e, k]) if lab is not None else 0])[0])
+            else:
+                y.append(int(lab[e, k]) if lab is not None else 0)
             meta.append((run["run_id"], e, k))
+    if multi:
+        return np.array(X).reshape(-1, len(FEATURES)), np.array(y, dtype=float).reshape(-1, len(FAULT_CLASSES)), meta
     return np.array(X).reshape(-1, len(FEATURES)), np.array(y, dtype=int), meta
 
 
-def _dataset(runs, residual_model, use_current=False, **win):
+def _dataset(runs, residual_model, use_current=False, multi=False, **win):
     Xs, ys, metas = [], [], []
     for r in runs:
-        X, y, m = windows(r, residual_model, use_current=use_current, **win)
+        X, y, m = windows(r, residual_model, use_current=use_current, multi=multi, **win)
         Xs.append(X); ys.append(y); metas += m
     if not Xs:
-        return np.zeros((0, len(FEATURES))), np.zeros(0, int), []
+        y0 = np.zeros((0, len(FAULT_CLASSES))) if multi else np.zeros(0, int)
+        return np.zeros((0, len(FEATURES))), y0, []
     return np.concatenate(Xs), np.concatenate(ys), metas
+
+
+def as_multihot(y: np.ndarray) -> np.ndarray:
+    """창 라벨 → (N, 3) multi-hot. 이미 multi-hot(실측 복합 고장 라벨)이면 그대로, 정수면 펼친다."""
+    y = np.asarray(y)
+    return y.astype(np.float64) if y.ndim == 2 else integer_labels_to_multihot(y)
+
+
+def window_counts(y: np.ndarray) -> dict:
+    y = np.asarray(y)
+    if y.ndim == 1:
+        return {telemetry.CLASSES[c]: int((y == c).sum()) for c in range(len(telemetry.CLASSES))}
+    n_on = (y >= 0.5).sum(axis=1)
+    return {"normal": int((n_on == 0).sum()),
+            **{name: int((y[:, c] >= 0.5).sum()) for c, name in enumerate(FAULT_CLASSES)},
+            "two_or_more": int((n_on >= 2).sum())}
 
 
 def confusion(y, p, n=len(telemetry.CLASSES)):
@@ -180,6 +216,16 @@ def integer_labels_to_multihot(y: np.ndarray) -> np.ndarray:
 
 def label_cooccurrence(runs) -> dict:
     """저장 라벨이 한 셀의 복합 장애를 담을 수 있는지. 담을 수 없으면 복합 성능을 계산하지 않는다."""
+    if runs and all(r.get("label_multi") is not None for r in runs):
+        same = cross = steps = 0
+        for run in runs:
+            m = np.asarray(run["label_multi"])
+            steps += len(m)
+            same += int((m.sum(axis=2) >= 2).any(axis=1).sum())
+            cross += int((m.any(axis=2).sum(axis=1) >= 2).sum())
+        return {"encoding": "multi_hot_per_cell_time", "can_represent_two_faults_on_one_cell": True,
+                "timesteps": steps, "timesteps_with_two_or_more_faults_on_one_cell": same,
+                "timesteps_with_faults_on_two_or_more_cells": cross}
     timesteps = 0
     multi_cell = 0
     for run in runs:
@@ -220,8 +266,9 @@ def _macro_f1_at(Y, P, cuts) -> float | None:
     return float(np.mean(scores)) if scores else None
 
 
-def multilabel_scores(Y, P, thresholds: dict) -> dict:
-    """단일 장애 라벨을 펼친 multi-hot에 대한 고장별 점수. 복합 장애 점수가 아니다."""
+def multilabel_scores(Y, P, thresholds: dict, measured_multi: bool = False) -> dict:
+    """고장별 점수. measured_multi=False면 단일 장애 라벨을 펼친 multi-hot이라 복합 장애 점수가 아니다.
+    True면 실측 복합 고장 라벨(label_multi)로 잰 점수다."""
     Y = np.asarray(Y, dtype=float)
     P = np.asarray(P, dtype=float)
     cuts = [float(thresholds[name]) for name in FAULT_CLASSES]
@@ -246,8 +293,8 @@ def multilabel_scores(Y, P, thresholds: dict) -> dict:
         }
     exact = float((pred == truth).all(axis=1).mean()) if len(Y) else None
     return {
-        "scope": "single_fault_labels_as_multihot",
-        "multi_fault_measured": False,
+        "scope": "measured_multi_hot_labels" if measured_multi else "single_fault_labels_as_multihot",
+        "multi_fault_measured": bool(measured_multi),
         "macro_f1": round(float(np.mean(f1s)), 4) if f1s else None,
         "exact_match": None if exact is None else round(exact, 4),
         "per_fault": per,
@@ -346,8 +393,8 @@ def fit_mlp_multilabel(Xtr, ytr, Xva, yva, seed=0, device=None, log=None, class_
     val_copied = len(Xva) == 0
     if val_copied:
         Xva, yva = Xtr, ytr
-    Ytr = integer_labels_to_multihot(ytr)
-    Yva = integer_labels_to_multihot(yva)
+    Ytr = as_multihot(ytr)
+    Yva = as_multihot(yva)
     mean = Xtr.mean(axis=0)
     std = np.where(Xtr.std(axis=0) > 1e-8, Xtr.std(axis=0), 1.0)
     pos_weight, absent = _pos_weight(Ytr, class_weight)
@@ -408,7 +455,7 @@ def fit_mlp_multilabel(Xtr, ytr, Xva, yva, seed=0, device=None, log=None, class_
             "pos_weight": pos_weight.round(4).tolist(),
             "classes_without_positives": absent,
             "val_copied_from_train": val_copied,
-            "label_rows_are_single_fault": True,
+            "label_rows_are_single_fault": bool(np.asarray(ytr).ndim == 1),
         },
     }
 
@@ -518,24 +565,27 @@ def _finish_multilabel(by, data, labelled, residual_model, use_current, window_s
     weights = fit_mlp_multilabel(Xtr, ytr, Xva, yva, seed=seed, log=log, class_weight=class_weight)
     model = assemble_multilabel_model(weights, residual_model, use_current=use_current, window_s=window_s)
 
+    measured_multi = np.asarray(data["train"][1]).ndim == 2    # 실측 복합 고장 라벨(label_multi)로 학습했는지
+
     def evaluate(split):
         X, y, _ = data[split]
         if not len(X):
             return None
-        return multilabel_scores(integer_labels_to_multihot(y), mlp_forward(model, X), model["thresholds"])
+        return multilabel_scores(as_multihot(y), mlp_forward(model, X), model["thresholds"], measured_multi)
 
     val, test = evaluate("val"), evaluate("test")
     vec_run = next((r for r in by["test"] + by["val"] + by["train"] if r["label"].any()), labelled[0])
+    reason = ("학습·평가 라벨은 실측 복합 고장 데이터셋의 셀별 multi-hot(label_multi)이다. 라벨은 명령한 주입이다."
+              if measured_multi else
+              "학습 라벨은 셀·시점당 정수 하나(정상/esr/leak/heat)이다. "
+              "한 셀의 ESR+LEAK 같은 복합 장애 정답이 스키마에 없다. "
+              "아래 점수는 그 정수 라벨을 고장별 비트로 펼친 단일 장애 점수다.")
     return {
         "model": model,
         "metrics": {
             "classifier_type": CLASSIFIER_MULTI,
-            "multi_fault_measured": False,
-            "multi_fault_reason": (
-                "학습 라벨은 셀·시점당 정수 하나(정상/esr/leak/heat)이다. "
-                "한 셀의 ESR+LEAK 같은 복합 장애 정답이 스키마에 없다. "
-                "아래 점수는 그 정수 라벨을 고장별 비트로 펼친 단일 장애 점수다."
-            ),
+            "multi_fault_measured": measured_multi,
+            "multi_fault_reason": reason,
             "label_cooccurrence": label_cooccurrence(labelled),
             "single_fault_val": val,
             "single_fault_test": test,
@@ -544,8 +594,7 @@ def _finish_multilabel(by, data, labelled, residual_model, use_current, window_s
             "thresholds": model["thresholds"],
             "window": {"window_s": window_s, "stride_s": stride_s, "min_since_onset_s": min_since_onset_s,
                        "class_weight": class_weight, "head": CLASSIFIER_MULTI},
-            "windows": {s: {telemetry.CLASSES[c]: int((d[1] == c).sum()) for c in range(len(telemetry.CLASSES))}
-                        for s, d in data.items()},
+            "windows": {s: window_counts(d[1]) for s, d in data.items()},
             "train_info": weights["train_info"],
             "gate_metric": {
                 "omitted": "val_macro_f1",
@@ -565,8 +614,8 @@ def _finish_multilabel(by, data, labelled, residual_model, use_current, window_s
         "data_range": {
             "runs": len(labelled),
             "sources": sorted({r["source"] for r in labelled}),
-            "label_scheme": "one_integer_class_per_cell_time",
-            "multi_fault_labels_present": False,
+            "label_scheme": "multi_hot_per_cell_time" if measured_multi else "one_integer_class_per_cell_time",
+            "multi_fault_labels_present": measured_multi,
         },
         "extra_files": {"test_vectors.json": test_vectors(model, vec_run)},
     }
@@ -588,7 +637,8 @@ def train_on(runs: list[dict], residual_model: dict | None = None, use_current: 
         normal = lambda rs: [r for r in rs if not r["label"].any()]   # noqa: E731
         residual_model = residual_pipeline.fit(normal(by["train"]), normal(by["val"]), use_current)
     win = {"window_s": window_s, "stride": stride_s, "min_since_onset_s": min_since_onset_s}
-    data = {s: _dataset(rs, residual_model, use_current, **win) for s, rs in by.items()}
+    multi = head == CLASSIFIER_MULTI and bool(labelled) and all(r.get("label_multi") is not None for r in labelled)
+    data = {s: _dataset(rs, residual_model, use_current, multi=multi, **win) for s, rs in by.items()}
     (Xtr, ytr, _), (Xva, yva, _) = data["train"], data["val"]
     if len(Xtr) == 0:
         raise ValueError("학습 창이 없음")

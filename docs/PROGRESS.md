@@ -2,7 +2,7 @@
 
 다른 작업 세션이나 팀원이 이어서 볼 수 있도록 지금 어디까지 왔는지 적는다. 작업이 끝날 때마다 갱신한다.
 
-- 마지막 갱신: 2026-11-19
+- 마지막 갱신: 2026-11-23
 - 담당: 김영재 (MLOps, AI 모델)
 - 레포: `2026-02-elev/mlops_backend` (비공개), main (AI 모델은 PR #1로 병합)
 
@@ -13,17 +13,35 @@
 | MLOps 서비스 (저장소·게이트·OTA·모니터링·자동 재학습) | 동작. v0.6.0 |
 | ① 고정 임계값 | Nano 펌웨어 몫 (하드웨어 담당). 여기서는 평가 기준선으로만 씀 |
 | ② 잔차 + EWMA | 동작. 합성 데이터로 평가 |
-| ③ 고장 분류기 | 동작. PyTorch 학습, numpy 엣지 추론 |
+| ③ 고장 분류기 | 동작. PyTorch 학습, numpy 엣지 추론. 멀티레이블(복합 고장) 머리는 팀원 `feature/multiclass` 병합(2026-11-23), 실측 복합 고장 데이터셋으로 학습·평가 |
 | ④ 열화 추정 | 동작. 전류 없이 상대 정전용량 |
 | ⑤ 잔여 수명 | Ren 공개 데이터로 학습·평가 (2026-11-11, 셀 단위 교차검증 평균 오차 650 사이클). lab-pc 저장소에 등록, 서버 등록은 아직 |
 | ⑥ 오토인코더 | 동작. 서버 전용, 검토용 |
-| 테스트 | 61개 통과 (lab-pc conda 환경, 2026-11-19). CI는 push마다 |
+| 테스트 | 97개 통과 (Docker, 2026-11-23). CI는 push마다 |
 | 모델 가져오기 | `POST /models/{name}/import` + `scripts/upload_models.py`. GPU PC에서 학습한 모델을 서버 저장소로 |
 | 팩 보정 | `POST /packs/{pack_id}/calibrate`, `GET /packs/{pack_id}/calibration`, 엣지 `OtaAgent.update_calibration()`. ② `pack_normalized` 모델 |
 | 서버 운영 모델 (노트북 Docker) | 실측으로 학습한 ② v4, ③ v2, ⑥ v2, 부하 측정 판정 `load_esr` v1 (2026-11-11, 3090 학습 → `upload_models.py`). ②③·부하 판정은 OTA 테스트 벡터가 서버 환경에서도 그대로 재현됨 (`scripts/check_deploy.py`). 이전 합성 모델은 ② v3, ③ v1, ⑥ v1 |
 | SAD 문서 | `CloudAIoT/팀프로젝트_CellGuard/소프트웨어_아키텍처_명세서_CellGuard_v0.2.docx` (2026-11-02 제출본) |
-| 실측 데이터 | 수집기 export 번들(2026-11-10, 14세션 22시간). `app/core/measured.py`로 읽고 `train_all --data <번들>`로 학습. 부하 측정 내부저항 판정 추가 |
+| 실측 데이터 | 수집기 export 번들(2026-11-10, 14세션 22시간). `app/core/measured.py`로 읽고 `train_all --data <번들>`로 학습. 부하 측정 내부저항 판정 추가. 복합 고장 데이터셋(2026-11-21, 772 에피소드)은 `app/core/fault_dataset.py`, `scripts/train_faults.py` |
 | Gateway 연동 | api-gateway develop PR #5의 `/api/v1/datasets/export`(학습 데이터, `DATA_SOURCE=gateway`)와 `/api/v1/ai/results`(④⑤⑥ 결과 저장) 연결 (`core/gateway_client.py`). 노트북에서 Gateway develop(+PostgreSQL·InfluxDB·Mosquitto)을 띄우고 실측 1,500행을 MQTT로 넣어 확인: export 4페이지 → cycle run 8개(라벨 맞음), ④⑥ 결과가 `ai_results`에 저장됨 (2026-11-18). PR #8 반영 (2026-11-19, `feat/gateway-client` 브랜치): `Authorization: Bearer` 토큰, 엣지 모델 승격 때 `POST /api/v1/models` 등록 + `PUT /api/v1/ota/targets/{종류}` 배포 지정(`core/deploy.py`, 롤백은 예전 버전 재승격), export의 diagnostics로 부하 측정 판정 학습(`POST /train/load_esr`)과 중단된 phase 제외. 실제 Gateway develop으로 확인: 실측 3세션(텔레메트리 5,487행, diagnostics 657건)을 MQTT로 넣고 부하 측정 81건으로 학습 → 게이트 통과 → `load_classifier-v1` 등록·배포 지정, Gateway에서 받은 파일 체크섬이 MLOps 패키지와 같음, ② v1 → v2 → v1 롤백, 토큰 없으면 401 (2026-11-19). 세션이 적을 때 val이 비어 게이트가 막던 것도 고침(`measured.assign_splits`) |
+
+## 실측 복합 고장 (리그 772 에피소드, 2026-11-23) — [자세히](results/2026-11-23_fault_dataset.md)
+
+하드웨어 담당이 준 데이터셋(`cellguard-fault-final.zip`, 2026-11-18\~20, 펌웨어 0.2.0, 셀 4.7 F).
+에피소드 단위 정상·단일·복합 고장(2\~3종 동시). 원본은 노트북 `CloudAIoT/팀프로젝트_CellGuard/`와
+lab-pc `~/cloudaiot/mlops_wip/faults/data/`, 결과는 WSL `~/cellguard/가져옴/faults_20261123/`.
+
+| test 115 에피소드 | 내부저항 증가 | 누설 | 과열 | 오경보 | 에피소드 8분류 매크로 F1 |
+| --- | --- | --- | --- | --- | --- |
+| Pi 기록 (v1) | 81.4% | 70.6% | 97.4% | 104 | 0.648 |
+| 새 ②·부하 판정 + v1 ③ (지금 엣지에 OTA 가능) | 88.4% | 70.6% | 97.4% | 65 | 0.635 |
+| 새 모델, ③ 멀티레이블 (엣지 코드 갱신 필요) | 88.4% | 74.5% | 97.4% | 12 | 0.739 |
+
+- 평가는 엣지 v3 판정 규칙 재생(`core/edge_replay.py`). v1 재생이 Pi 기록과 거의 같다 (test 오경보 104건 일치)
+- 부하 판정은 셀별 기준만 다시 맞췄는데 오경보 37 → 0
+- ③ 멀티레이블: 셀별 복합 고장 라벨로 학습. 임계값은 val 에피소드 재생 매크로 F1로 고름 (leak 0.9, heat 0.85)
+- ③ 학습에서 주입 뒤 애매 구간은 주입한 셀만 뺀다. 모든 셀에서 빼면 충전 직후 자연 이완을 정상으로 못 배워 누설 오경보가 크게 늘었다
+- 아직 서버 저장소 등록·엣지 배포 안 함
 
 ## 실측 결과 (리그 14세션, 2026-11-11) — [자세히](results/2026-11-11_measured.md)
 
@@ -130,6 +148,7 @@ hardware, docs, arudino-firmware, data-collector, data-generator (하드웨어 �
 - 운전 중에도 주기적으로 부하 측정(CGP)을 하는지 (부하 측정 내부저항 판정이 실험 시나리오 밖에서도 돌려면 필요)
 - Gateway 담당에게 요청한 4가지(2026-11-18)는 api-gateway develop PR #8에 모두 반영됨. 엣지 쪽 변경(`ai_prediction_v1`·`ota_deployment_v1`의 `model_name`, Gateway OTA로 받기)은 하드웨어 담당 몫
 - 엣지 AI 판정 형식(`ai_prediction_v1`에 셀 번호·모델 이름·원래 점수)과 OTA 경로(MLOps 직접 / Gateway 경유)를 하드웨어·Gateway 담당과 정하기
+- 엣지 v3가 멀티레이블 ③을 읽도록 갱신할지 (하드웨어 담당). `cg_ai.FaultClassifier`를 `edge_ref/classifier.py`와 같게, Detector가 `labels`를 고장마다 따로 확정 (`core/edge_replay.py` `Detector._multi`)
 - 대시보드 프록시 주소가 MLOps 포트(8000)를 가리키는 문제 (대시보드 담당)
 - 서버 전체 통합 compose를 어느 레포에 둘지
 
@@ -141,6 +160,7 @@ hardware, docs, arudino-firmware, data-collector, data-generator (하드웨어 �
    남은 것: ② 휴지 중 셀 간 전압 기울기 점수(누설), 수집기 1.3.3·펌웨어 0.1.9 코드가 GitHub에 올라오면 입력 형식 재확인
 4. (완료 2026-11-11) Ren 데이터로 ⑤ 학습·평가. 남은 것: 서버 저장소 등록, 리그 셀에 쓰기 위한 보정
 5. 엣지 담당에게 `edge_ref/`, Gateway 담당에게 `docs/API.md` 공유
+6. (완료 2026-11-23) 실측 복합 고장 데이터셋으로 ②③·부하 판정 재학습, 엣지 판정 재생 비교. 남은 것: 새 ②·부하 판정 서버 등록과 OTA, 엣지 멀티레이블 지원 후 ③ 멀티레이블 배포
 
 ## 작업 환경 메모
 

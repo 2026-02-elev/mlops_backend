@@ -95,6 +95,12 @@
 - 실측 `ai_training_labels.csv`의 `injection_type`도 샘플마다 하나다
 
 그래서 한 셀의 ESR+LEAK 정답을 저장할 자리가 없다. 멀티레이블 학습은 그 정수 하나를 비트 하나로 펼친다.
+
+2026-11-21 실측 복합 고장 데이터셋(`app/core/fault_dataset.py`)은 run에 셀별 multi-hot `label_multi` (T, 4, 3)를 붙인다.
+run에 이 값이 있으면 멀티레이블은 그 multi-hot을 그대로 정답으로 쓰고(`metrics.multi_fault_measured: true`),
+softmax는 한 셀에 고장이 둘 이상인 창을 학습에서 뺀다. 결과는 [results/2026-11-23_fault_dataset.md](results/2026-11-23_fault_dataset.md).
+그 데이터로는 leak·heat 임계값을 엣지 판정 재생(3창 연속 확정)의 val 에피소드 매크로 F1로 다시 고른다
+(`edge_replay.tune_multilabel_thresholds`, `threshold_selection.episode_tuning`).
 서로 다른 셀의 동시 고장은 라벨 행렬로는 표현할 수 있지만, 이 작업 공간에는 실측 번들이 없고 데모 생성기도 한 셀만 고장난다.
 단일 장애 샘플을 이어 붙인 것을 복합 장애 실측이라고 부르지 않는다.
 

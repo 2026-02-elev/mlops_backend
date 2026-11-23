@@ -56,6 +56,17 @@ CellGuard 서버의 MLOps 컨테이너. 학습·재학습, 모델 저장소, 배
 
 ② 오경보 시간당 0회, ③ 매크로 F1 0.83 · 창 정확도 95.5%, ⑥ AUROC 0.77, ④ 상대 정전용량 오차 1.7%.
 
+### ③ 복합 장애
+
+기본 `POST /train/classifier`는 위 표와 같은 softmax 단일 레이블이다. 셀마다 `label` 하나.
+`{"classifier_head": "multilabel"}`로 학습한 모델만 ESR·LEAK·HEAT를 따로 내고, 한 셀의 고장을 `labels`에 여러 개 넣는다.
+클래스 이름은 기존과 같이 `esr`, `leak`, `heat`, `normal`이다.
+
+이 저장소의 라벨은 셀·시점당 정수 하나라, 한 셀의 복합 장애 실측 성능은 검증하지 않았다.
+`label`은 하위 호환용 대표값이고 복합 장애 전체가 아니다. 계약·PC 벤치마크·바꾼 파일은
+[docs/MULTILABEL_FAULTS.md](docs/MULTILABEL_FAULTS.md),
+[docs/results/2026-11-18_multilabel_classifier.md](docs/results/2026-11-18_multilabel_classifier.md).
+
 ## 문서
 
 | 문서 | 내용 |
@@ -63,6 +74,7 @@ CellGuard 서버의 MLOps 컨테이너. 학습·재학습, 모델 저장소, 배
 | [docs/GUIDE.md](docs/GUIDE.md) | 핵심 개념, 학습부터 엣지 적용까지의 흐름, 모델별 설명. **처음이면 여기부터** |
 | [docs/PROGRESS.md](docs/PROGRESS.md) | 지금 어디까지 왔는지, 정해진 것, 확인이 필요한 것, 다음 할 일 |
 | [docs/AI_MODELS.md](docs/AI_MODELS.md) | AI 모델 ①\~⑥과 부하 측정 판정 설계, 합성 학습 데이터 만들기, 실측 데이터로 학습하기, RTX 3090 PC에서 학습하기 |
+| [docs/MULTILABEL_FAULTS.md](docs/MULTILABEL_FAULTS.md) | ③ 복합 장애. 기존 softmax와 sigmoid 멀티레이블의 반환 계약 |
 | [docs/results/](docs/results/) | 학습·실험 결과 (합성 400 run, 비교 실험, 팩 보정, 실측) |
 | [docs/API.md](docs/API.md) | 엔드포인트와 요청·응답 형식 (코드에서 자동 생성) |
 | [docs/openapi.json](docs/openapi.json) | 같은 명세를 도구(Swagger, Postman 등)로 불러올 수 있는 파일 |
@@ -144,7 +156,7 @@ tests/
 | 모델 가져오기 | `POST /models/{name}/import` | 동작. GPU PC에서 학습한 패키지를 체크섬 확인 후 새 버전으로 등록 (`scripts/upload_models.py`) |
 | 팩 보정 | `POST /packs/{pack_id}/calibrate`, `GET /packs/{pack_id}/calibration` | 동작. 리그마다 셀 정전용량 비율을 구해 ② 보정 모델에 넣음 (`docs/AI_MODELS.md`) |
 | ② 학습 | `POST /train/residual` | 동작. 고장 탐지율·오경보·① TRIP 비교까지 평가 |
-| ③ 학습 | `POST /train/classifier` | 동작 (PyTorch). OTA 패키지에 테스트 벡터 포함 |
+| ③ 학습 | `POST /train/classifier` | 동작 (PyTorch). 기본은 기존 softmax. 선택 필드 `classifier_head=multilabel`은 복합 장애 출력용이며 실측 복합 장애 성능은 미검증. OTA 테스트 벡터는 확률만 비교 |
 | ⑥ 학습 | `POST /train/anomaly` | 동작 (PyTorch, 서버 전용) |
 | ⑤ 학습 | `POST /train/rul`, 학습 PC는 `scripts/train_rul.py` | 동작. Ren 데이터(`{DATA_DIR}/ren/cycles.csv`)가 있어야 함. `"dataset": "synthetic"`으로 코드 확인 가능 |
 | 실측 학습 | `python -m scripts.train_all --data <번들 폴더>` | 동작 (오프라인). 실측용 설정이 자동으로 붙음 (`docs/AI_MODELS.md`) |

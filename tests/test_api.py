@@ -215,6 +215,10 @@ def test_anomaly_requires_production_model(client):
 
 # ---- ③ 고장 분류기, ⑥ 오토인코더 (PyTorch 필요) ----
 
+def test_unknown_classifier_head_is_rejected(client):
+    assert client.post("/train/classifier", json={"classifier_head": "both"}).status_code == 422
+
+
 def test_classifier_trains_and_edge_reference_reproduces_test_vectors(client, tmp_path):
     pytest.importorskip("torch")
     job = _train(client, "classifier", auto_promote=True)
@@ -222,8 +226,16 @@ def test_classifier_trains_and_edge_reference_reproduces_test_vectors(client, tm
     assert m["metrics"]["val_macro_f1"] > 0.5
     assert m["input_spec"]["classes"] == ["normal", "esr", "leak", "heat"]
     _, files = _package(client, "classifier", job["version"])
+    model_json = json.loads(files["model.json"])
+    assert "classifier_type" not in model_json and "thresholds" not in model_json
+    assert model_json["classes"] == ["normal", "esr", "leak", "heat"]
     vectors = json.loads(files["test_vectors.json"])
     assert any(s["expected"] for s in vectors["steps"])
+    for step in vectors["steps"]:
+        if step["expected"] is not None:
+            assert set(step["expected"]) == {"probs"}
+            assert len(step["expected"]["probs"]) == 4 and len(step["expected"]["probs"][0]) == 4
+            assert abs(sum(step["expected"]["probs"][0]) - 1) < 1e-6
     from app.edge_ref.ota_agent import OtaAgent
     edge = OtaAgent(ClientHttp(client), "pack-01", tmp_path / "edge3", model_name="classifier")
     assert edge.check_and_apply()["action"] == "applied"            # 테스트 벡터 검증을 거쳐 적용

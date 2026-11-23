@@ -70,10 +70,14 @@ g_k = \frac{1/r_k}{\operatorname{mean}_{j \ne k}(1/r_j)}, \quad r_k = \text{상�
 | 누설 | 휴지 중 (셀 - 다른 셀) 전압 기울기, z 평균 |
 | 과열 | 다른 셀 대비 온도, 창 안 온도 상승 |
 
-- 모델: 특징 17 → 은닉 32 (ReLU) → 4 클래스. PyTorch로 학습하고 가중치를 JSON 배열로 내보내 엣지는 numpy로 순전파만 한다 (ADR-011)
+- 기본 모델: 특징 17 → 은닉 32 (ReLU) → 4 클래스 softmax. `POST /train/classifier`에 `classifier_head`를 비우면 이 모델이다
+- 선택 모델: 같은 특징에서 ESR·LEAK·HEAT 3출력 sigmoid (`classifier_head: "multilabel"`). 한 셀에 고장을 여러 개 낼 수 있다. 계약은 [복합 장애](MULTILABEL_FAULTS.md)
+- 학습 라벨은 셀·시점당 정수 하나다. 멀티레이블 학습은 그 정답을 비트로 펼친 것이다. 복합 장애 실측 성능은 아직 없다
+- 두 머리 모두 PyTorch로 학습하고 가중치를 JSON으로 내보내 엣지는 numpy로 순전파만 한다 (ADR-011). Pi에 PyTorch가 필요 없다
 - 분류기 패키지 안에 z 계산용 ② 계수가 같이 들어 있어서, ②가 새 버전이 돼도 ③은 그대로 동작한다
-- 클래스 불균형은 손실 가중치로, 과적합은 val 매크로 F1 조기 종료로 막는다
-- 결과는 진단 정보다. ②의 위험 판단을 취소하지 못한다 (ADR-006)
+- 클래스 불균형은 손실 가중치로 맞춘다. softmax는 val 매크로 F1, sigmoid는 임계값 0.5에서의 고장별 F1로 조기 종료한 뒤 검증 창으로 임계값을 고른다
+- `classifier_type`이 없는 기존 파일은 softmax + argmax다. 모순된 설정은 추측하지 않고 오류다
+- 결과는 진단 정보다. ②의 위험 판단을 취소하거나 ① 보호·릴레이·MOSFET·안전 임계값을 바꾸지 못한다 (ADR-006)
 
 ### ④ 열화 추세 — 전류 없이 상대 정전용량
 

@@ -5,6 +5,22 @@ CellGuard 서버의 MLOps 컨테이너. 학습·재학습, 모델 저장소, 배
 
 ## 성능
 
+### 실측 복합 고장 (리그 772 에피소드, 2026-11-23)
+
+하드웨어 담당이 준 리그 데이터셋(2026-11-18\~20, 62시간)이다. 정상 15%, 단일 고장 45%, 2\~3종 동시 복합 고장 40%.
+②, ③, 부하 측정 판정을 다시 학습하고, 엣지 v3와 같은 판정 규칙으로 에피소드를 재생해 Pi에서 돈 v1과 비교했다.
+v1 재생 결과가 Pi의 실제 기록과 거의 같아서(오경보 104건 일치) 같은 기준으로 비교할 수 있다.
+자세한 내용은 [docs/results/2026-11-23_fault_dataset.md](docs/results/2026-11-23_fault_dataset.md).
+
+| test 115 에피소드 | 내부저항 증가 | 누설 | 과열 | 오경보 | 정상 에피소드 중 오경보 | 에피소드 8분류 정확도 | 매크로 F1 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Pi 기록 (v1) | 81.4% | 70.6% | 97.4% | 104 | 10/27 | 67.8% | 0.648 |
+| 새 ②·부하 판정 + v1 ③ (지금 엣지에 바로 OTA 가능) | 88.4% | 70.6% | 97.4% | 65 | 9/27 | 67.8% | 0.635 |
+| 새 모델, ③ 멀티레이블 (엣지 코드 갱신 필요) | 88.4% | 74.5% | 97.4% | 12 | 0/27 | 80.0% | 0.739 |
+
+- 부하 판정은 이 리그의 정상 부하로 셀별 기준만 다시 맞췄는데 오경보가 37건에서 0건이 됐다.
+- ③ 멀티레이블은 셀마다 ESR·LEAK·HEAT를 따로 낸다. 임계값은 val 에피소드를 엣지 규칙으로 재생해 골랐다.
+
 ### 실측 (리그 14세션, 2026-11-11)
 
 수집기가 내보낸 리그 데이터(2026-11-07부터 11-10까지, 약 22시간)로 학습하고, 시간상 마지막 3세션으로 평가했다.
@@ -62,8 +78,10 @@ CellGuard 서버의 MLOps 컨테이너. 학습·재학습, 모델 저장소, 배
 `{"classifier_head": "multilabel"}`로 학습한 모델만 ESR·LEAK·HEAT를 따로 내고, 한 셀의 고장을 `labels`에 여러 개 넣는다.
 클래스 이름은 기존과 같이 `esr`, `leak`, `heat`, `normal`이다.
 
-이 저장소의 라벨은 셀·시점당 정수 하나라, 한 셀의 복합 장애 실측 성능은 검증하지 않았다.
-`label`은 하위 호환용 대표값이고 복합 장애 전체가 아니다. 계약·PC 벤치마크·바꾼 파일은
+2026-11-21 실측 복합 고장 데이터셋은 셀마다 multi-hot 라벨(`label_multi`)이 있어서, 멀티레이블은 그 라벨로 학습·평가한다
+(위 "실측 복합 고장" 표, `scripts/train_faults.py`). 정수 라벨만 있는 예전 데이터로는 한 셀의 복합 장애를 학습하지 못한다.
+`label`은 하위 호환용 대표값이고 복합 장애 전체가 아니다. 엣지 v3는 아직 `label`만 읽어서, 멀티레이블 모델을 쓰려면
+엣지 코드 갱신이 필요하다 (결과 문서의 "바로 쓰려면"). 계약·PC 벤치마크·바꾼 파일은
 [docs/MULTILABEL_FAULTS.md](docs/MULTILABEL_FAULTS.md),
 [docs/results/2026-11-18_multilabel_classifier.md](docs/results/2026-11-18_multilabel_classifier.md).
 
@@ -106,6 +124,8 @@ app/
 │   ├── store.py          임시 저장소 (DB 대신 파일)
 │   ├── telemetry.py      텔레메트리 표준 형식 (normalized_sample_v1 → run). 모든 모델이 이것만 읽는다
 │   ├── measured.py       실측 번들(수집기 export) → cycle 단위 run, 명령한 주입 라벨, 부하 측정 쌍
+│   ├── fault_dataset.py  실측 복합 고장 데이터셋 → 에피소드 run, 셀별 multi-hot 라벨, 균형 방전 제외, 부하 측정 쌍
+│   ├── edge_replay.py    엣지 v3 판정 규칙으로 재생·에피소드 채점, 멀티레이블 ③ 임계값 고르기
 │   ├── data_client.py    학습 데이터 가져오기 (demo / 합성·수집기 파일 / Gateway export)
 │   ├── gateway_client.py API Gateway와 주고받기 (export 나눠 받기, AI 결과 저장, 엣지 모델 등록·배포 버전 지정)
 │   ├── deploy.py         운영 승격 (저장소 승격 + 엣지 모델이면 Gateway OTA 등록)
@@ -129,6 +149,7 @@ scripts/
 ├── export_api.py         API 명세 문서 생성
 ├── make_synthetic_config.py  AI 학습용 합성 시나리오 설정 (팀 생성기 cg-sim 입력)
 ├── train_all.py          ②③⑥ 학습 + ④ 평가 + 보고서 (GPU PC 오프라인용, 합성·실측 번들 모두)
+├── train_faults.py       실측 복합 고장 데이터셋으로 ②③·부하 판정 학습 + 엣지 판정 재생 비교 (GPU PC용)
 ├── upload_models.py      GPU PC에서 학습한 모델을 서버 저장소로 올리기
 ├── check_deploy.py       서버에 올린 모델의 테스트 벡터 재현 확인
 ├── ren_to_cycles.py      Ren 원본(xls) → ⑤ 입력 cycles.csv (학습 PC용, xlrd 필요)
@@ -139,6 +160,7 @@ tests/
 ├── test_models.py        모델 코드 단위 테스트
 ├── test_measured.py      실측 번들 읽기, 부하 측정 판정, 짧은 창 설정
 ├── test_rul.py           Ren 변환 계산, 수명 끝 찾기와 외삽, ⑤ 교차검증
+├── test_fault_dataset.py 복합 고장 데이터셋 읽기, 엣지 판정 재생·채점, 멀티레이블 창 라벨, 임계값 고르기
 └── test_gateway.py       가짜 Gateway(PR #5·#8 규칙)와 실제 HTTP로 export·diagnostics, 결과 저장, 모델 등록·롤백, Bearer 토큰
 .github/workflows/        깃허브에 올리면 자동 테스트
 ```
@@ -156,7 +178,7 @@ tests/
 | 모델 가져오기 | `POST /models/{name}/import` | 동작. GPU PC에서 학습한 패키지를 체크섬 확인 후 새 버전으로 등록 (`scripts/upload_models.py`) |
 | 팩 보정 | `POST /packs/{pack_id}/calibrate`, `GET /packs/{pack_id}/calibration` | 동작. 리그마다 셀 정전용량 비율을 구해 ② 보정 모델에 넣음 (`docs/AI_MODELS.md`) |
 | ② 학습 | `POST /train/residual` | 동작. 고장 탐지율·오경보·① TRIP 비교까지 평가 |
-| ③ 학습 | `POST /train/classifier` | 동작 (PyTorch). 기본은 기존 softmax. 선택 필드 `classifier_head=multilabel`은 복합 장애 출력용이며 실측 복합 장애 성능은 미검증. OTA 테스트 벡터는 확률만 비교 |
+| ③ 학습 | `POST /train/classifier` | 동작 (PyTorch). 기본은 기존 softmax. 선택 필드 `classifier_head=multilabel`은 복합 장애 출력용. 실측 복합 고장 데이터셋으로는 `scripts/train_faults.py`에서 학습·평가. OTA 테스트 벡터는 확률만 비교 |
 | ⑥ 학습 | `POST /train/anomaly` | 동작 (PyTorch, 서버 전용) |
 | ⑤ 학습 | `POST /train/rul`, 학습 PC는 `scripts/train_rul.py` | 동작. Ren 데이터(`{DATA_DIR}/ren/cycles.csv`)가 있어야 함. `"dataset": "synthetic"`으로 코드 확인 가능 |
 | 실측 학습 | `python -m scripts.train_all --data <번들 폴더>` | 동작 (오프라인). 실측용 설정이 자동으로 붙음 (`docs/AI_MODELS.md`) |

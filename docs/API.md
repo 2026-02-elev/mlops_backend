@@ -159,8 +159,8 @@
 | `cycle` | list[number] | 예 | 사이클 번호 (오름차순) |
 | `capacitance_f` | list[number] | 예 | 사이클별 정전용량 (F) |
 | `esr_ohm` | list[number] | 예 | 사이클별 내부저항 (Ω) |
-| `pack_id` | string / null |  | 이력의 팩 ID. 결과에 그대로 적는다 |
-| `cell` | integer / null |  | 이력의 셀 번호 1~4. 결과에 그대로 적는다 (대시보드가 셀별로 보여 줌) |
+| `pack_id` | string |  | 이력의 팩 ID. 결과에 그대로 적는다 |
+| `cell` | integer | 예 | 이력의 셀 번호 (1부터 4). 결과에 그대로 적는다 (대시보드가 셀별로 보여 줌) |
 | `device_id` | string / null |  | 결과를 Gateway에 저장할 장비 ID. 비우면 DEVICE_ID 설정 |
 
 ### TrainJob

@@ -256,11 +256,11 @@ def test_anomaly_trains_and_returns_segments(client):
 
 # ---- ⑤ 잔여 수명 ----
 
-def _rul_history(cells, cell_id, upto_cycle):
+def _rul_history(cells, cell_id, upto_cycle, cell=1):
     c = cells[cell_id]
     seen = c["cycle"] <= upto_cycle
     return {"cycle": c["cycle"][seen].tolist(), "capacitance_f": c["cap"][seen].tolist(),
-            "esr_ohm": c["esr"][seen].tolist()}
+            "esr_ohm": c["esr"][seen].tolist(), "cell": cell}
 
 
 def test_rul_without_ren_data_fails_with_clear_reason(client):
@@ -287,15 +287,18 @@ def test_rul_trains_on_synthetic_and_predicts_with_interval(client):
     from app.pipelines import rul
     cells = rul.synthetic()
     early = client.post("/predict/rul", json=_rul_history(cells, "syn00", 1000)).json()
-    late = client.post("/predict/rul", json={**_rul_history(cells, "syn00", 2500), "pack_id": "pack-01", "cell": 2}).json()
+    late = client.post("/predict/rul", json={**_rul_history(cells, "syn00", 2500, cell=2), "pack_id": "pack-02"}).json()
     for res in (early, late):
         lo, hi = res["interval_95"]
         assert lo <= res["rul_cycles"] <= hi
     assert late["soh_pct"] < early["soh_pct"]                # 시간이 지날수록 건강 상태가 떨어진다
-    assert (late["pack_id"], late["cell"]) == ("pack-01", 2) and early["cell"] is None   # 셀 번호는 결과에 그대로
-    assert client.post("/predict/rul", json={**_rul_history(cells, "syn00", 1000), "cell": 5}).status_code == 422
+    assert (late["pack_id"], late["cell"]) == ("pack-02", 2)   # 팩·셀은 결과에 그대로
+    assert (early["pack_id"], early["cell"]) == ("pack-01", 1)  # 팩을 비우면 pack-01
+    for cell in (5, None):                                      # 셀 번호는 꼭 있어야 한다 (대시보드가 셀별로 보여 줌)
+        body = {**_rul_history(cells, "syn00", 1000), "cell": cell}
+        assert client.post("/predict/rul", json={k: v for k, v in body.items() if v is not None}).status_code == 422
 
-    bad = {"cycle": [1.0, 2.0], "capacitance_f": [1.0], "esr_ohm": [0.05, 0.05]}
+    bad = {"cycle": [1.0, 2.0], "capacitance_f": [1.0], "esr_ohm": [0.05, 0.05], "cell": 1}
     assert client.post("/predict/rul", json=bad).status_code == 422
 
 

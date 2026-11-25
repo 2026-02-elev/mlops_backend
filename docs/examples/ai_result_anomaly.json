@@ -1,10 +1,10 @@
 {
   "schema_version": "ai_result_v1",
-  "result_id": "mlops-anomaly-870b924fcbba46699eb3",
+  "result_id": "mlops-anomaly-ed12112d91644c8695ba",
   "run_id": "edge-20261117T154401Z-b51f",
   "device_id": "cellguard-pi-01",
   "model_version": "anomaly-v2",
-  "analyzed_at": "2026-11-25T07:05:18.406136Z",
+  "analyzed_at": "2026-11-25T08:40:41.351692Z",
   "results": {
     "kind": "anomaly",
     "anomaly": {
@@ -60,7 +60,6 @@
           "suspect_cell": 3
         }
       ]
-    },
-    "source": "mlops"
+    }
   }
 }

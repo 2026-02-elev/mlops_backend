@@ -163,7 +163,7 @@ def make_ai_result(kind: str, results: dict, device_id: str, model_version: str,
                    analyzed_at: str | None = None) -> dict:
     """ai_result_v1 문서. results 아래에 kind(degradation / rul / anomaly) 이름으로 결과를 담고,
     조회하는 쪽이 종류로 거를 수 있게 results.kind에도 같은 값을 적는다 (형식은 docs/AI_RESULTS.md).
-    스키마가 최상위 추가 필드를 막으므로(additionalProperties: false) 여기 있는 키만 쓴다."""
+    Gateway 스키마가 최상위와 results 안의 추가 키를 막으므로(additionalProperties: false) 여기 있는 키만 쓴다."""
     return {
         "schema_version": "ai_result_v1",
         "result_id": f"mlops-{kind}-{uuid.uuid4().hex[:20]}",
@@ -171,7 +171,7 @@ def make_ai_result(kind: str, results: dict, device_id: str, model_version: str,
         "device_id": device_id,
         "model_version": model_version[:128],
         "analyzed_at": analyzed_at or _iso(datetime.now(timezone.utc)),
-        "results": {"kind": kind, kind: results, "source": "mlops"},
+        "results": {"kind": kind, kind: results},
     }
 
 

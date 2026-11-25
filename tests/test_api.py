@@ -251,6 +251,7 @@ def test_anomaly_trains_and_returns_segments(client):
     assert body["threshold"] > 0 and body["runs"] > 0
     for s in body["segments"]:
         assert s["t_end"] >= s["t_start"] and 1 <= s["suspect_cell"] <= 4
+        assert "start_at" in s and "end_at" in s          # 가짜 데이터에는 시각이 없어서 null
 
 
 # ---- ⑤ 잔여 수명 ----
@@ -286,11 +287,13 @@ def test_rul_trains_on_synthetic_and_predicts_with_interval(client):
     from app.pipelines import rul
     cells = rul.synthetic()
     early = client.post("/predict/rul", json=_rul_history(cells, "syn00", 1000)).json()
-    late = client.post("/predict/rul", json=_rul_history(cells, "syn00", 2500)).json()
+    late = client.post("/predict/rul", json={**_rul_history(cells, "syn00", 2500), "pack_id": "pack-01", "cell": 2}).json()
     for res in (early, late):
         lo, hi = res["interval_95"]
         assert lo <= res["rul_cycles"] <= hi
     assert late["soh_pct"] < early["soh_pct"]                # 시간이 지날수록 건강 상태가 떨어진다
+    assert (late["pack_id"], late["cell"]) == ("pack-01", 2) and early["cell"] is None   # 셀 번호는 결과에 그대로
+    assert client.post("/predict/rul", json={**_rul_history(cells, "syn00", 1000), "cell": 5}).status_code == 422
 
     bad = {"cycle": [1.0, 2.0], "capacitance_f": [1.0], "esr_ohm": [0.05, 0.05]}
     assert client.post("/predict/rul", json=bad).status_code == 422

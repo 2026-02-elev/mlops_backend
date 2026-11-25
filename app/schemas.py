@@ -96,6 +96,8 @@ class RulRequest(BaseModel):
     cycle: list[float] = Field(description="사이클 번호 (오름차순)")
     capacitance_f: list[float] = Field(description="사이클별 정전용량 (F)")
     esr_ohm: list[float] = Field(description="사이클별 내부저항 (Ω)")
+    pack_id: str | None = Field(None, description="이력의 팩 ID. 결과에 그대로 적는다")
+    cell: int | None = Field(None, ge=1, le=4, description="이력의 셀 번호 1~4. 결과에 그대로 적는다 (대시보드가 셀별로 보여 줌)")
     device_id: str | None = Field(None, description="결과를 Gateway에 저장할 장비 ID. 비우면 DEVICE_ID 설정")
 
 

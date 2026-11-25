@@ -95,6 +95,7 @@ v1 재생 결과가 Pi의 실제 기록과 거의 같아서(오경보 104건 일
 | [docs/MULTILABEL_FAULTS.md](docs/MULTILABEL_FAULTS.md) | ③ 복합 장애. 기존 softmax와 sigmoid 멀티레이블의 반환 계약 |
 | [docs/results/](docs/results/) | 학습·실험 결과 (합성 400 run, 비교 실험, 팩 보정, 실측) |
 | [docs/API.md](docs/API.md) | 엔드포인트와 요청·응답 형식 (코드에서 자동 생성) |
+| [docs/AI_RESULTS.md](docs/AI_RESULTS.md) | 서버 AI 결과(④⑤⑥)를 Gateway `ai_results`에 저장하는 형식. 종류 구분, 필드·자료형·단위, 예시 JSON |
 | [docs/openapi.json](docs/openapi.json) | 같은 명세를 도구(Swagger, Postman 등)로 불러올 수 있는 파일 |
 | [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) | 자주 겪는 오류와 해결 |
 

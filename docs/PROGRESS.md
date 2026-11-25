@@ -2,7 +2,7 @@
 
 다른 작업 세션이나 팀원이 이어서 볼 수 있도록 지금 어디까지 왔는지 적는다. 작업이 끝날 때마다 갱신한다.
 
-- 마지막 갱신: 2026-11-23
+- 마지막 갱신: 2026-11-25
 - 담당: 김영재 (MLOps, AI 모델)
 - 레포: `2026-02-elev/mlops_backend` (비공개), main (AI 모델은 PR #1로 병합)
 
@@ -17,13 +17,13 @@
 | ④ 열화 추정 | 동작. 전류 없이 상대 정전용량 |
 | ⑤ 잔여 수명 | Ren 공개 데이터로 학습·평가 (2026-11-11, 셀 단위 교차검증 평균 오차 650 사이클). lab-pc 저장소에 등록, 서버 등록은 아직 |
 | ⑥ 오토인코더 | 동작. 서버 전용, 검토용 |
-| 테스트 | 97개 통과 (Docker, 2026-11-23). CI는 push마다 |
+| 테스트 | 99개 통과 (Docker, 2026-11-25). CI는 push마다 |
 | 모델 가져오기 | `POST /models/{name}/import` + `scripts/upload_models.py`. GPU PC에서 학습한 모델을 서버 저장소로 |
 | 팩 보정 | `POST /packs/{pack_id}/calibrate`, `GET /packs/{pack_id}/calibration`, 엣지 `OtaAgent.update_calibration()`. ② `pack_normalized` 모델 |
 | 서버 운영 모델 (노트북 Docker) | 2026-11-23: ② v5, 부하 측정 판정 v2 (실측 복합 고장 데이터셋으로 학습, 강제 승격. 게이트가 다른 데이터의 val 지표를 비교해서 막았고, 같은 데이터 재생에서 운영 버전보다 나음: 부하 판정 오경보 36 → 0, 내부저항 탐지 81 → 88%). ③ v3 멀티레이블은 draft (엣지 v3가 못 읽어서 승격 안 함, 엣지 v3 설치 시험에서 테스트 벡터 불일치로 거절되는 것 확인). ③ v2, ⑥ v2는 그대로. 하드웨어 담당 전달용 패키지 `CloudAIoT/팀프로젝트_CellGuard/models_20261123/`. 이전: 실측으로 학습한 ② v4, ③ v2, ⑥ v2, 부하 측정 판정 `load_esr` v1 (2026-11-11, 3090 학습 → `upload_models.py`). ②③·부하 판정은 OTA 테스트 벡터가 서버 환경에서도 그대로 재현됨 (`scripts/check_deploy.py`). 이전 합성 모델은 ② v3, ③ v1, ⑥ v1 |
 | SAD 문서 | `CloudAIoT/팀프로젝트_CellGuard/소프트웨어_아키텍처_명세서_CellGuard_v0.2.docx` (2026-11-02 제출본) |
 | 실측 데이터 | 수집기 export 번들(2026-11-10, 14세션 22시간). `app/core/measured.py`로 읽고 `train_all --data <번들>`로 학습. 부하 측정 내부저항 판정 추가. 복합 고장 데이터셋(2026-11-21, 772 에피소드)은 `app/core/fault_dataset.py`, `scripts/train_faults.py` |
-| Gateway 연동 | api-gateway develop PR #5의 `/api/v1/datasets/export`(학습 데이터, `DATA_SOURCE=gateway`)와 `/api/v1/ai/results`(④⑤⑥ 결과 저장) 연결 (`core/gateway_client.py`). 노트북에서 Gateway develop(+PostgreSQL·InfluxDB·Mosquitto)을 띄우고 실측 1,500행을 MQTT로 넣어 확인: export 4페이지 → cycle run 8개(라벨 맞음), ④⑥ 결과가 `ai_results`에 저장됨 (2026-11-18). PR #8 반영 (2026-11-19, `feat/gateway-client` 브랜치): `Authorization: Bearer` 토큰, 엣지 모델 승격 때 `POST /api/v1/models` 등록 + `PUT /api/v1/ota/targets/{종류}` 배포 지정(`core/deploy.py`, 롤백은 예전 버전 재승격), export의 diagnostics로 부하 측정 판정 학습(`POST /train/load_esr`)과 중단된 phase 제외. 실제 Gateway develop으로 확인: 실측 3세션(텔레메트리 5,487행, diagnostics 657건)을 MQTT로 넣고 부하 측정 81건으로 학습 → 게이트 통과 → `load_classifier-v1` 등록·배포 지정, Gateway에서 받은 파일 체크섬이 MLOps 패키지와 같음, ② v1 → v2 → v1 롤백, 토큰 없으면 401 (2026-11-19). 세션이 적을 때 val이 비어 게이트가 막던 것도 고침(`measured.assign_splits`) |
+| Gateway 연동 | api-gateway develop PR #5의 `/api/v1/datasets/export`(학습 데이터, `DATA_SOURCE=gateway`)와 `/api/v1/ai/results`(④⑤⑥ 결과 저장) 연결 (`core/gateway_client.py`). 노트북에서 Gateway develop(+PostgreSQL·InfluxDB·Mosquitto)을 띄우고 실측 1,500행을 MQTT로 넣어 확인: export 4페이지 → cycle run 8개(라벨 맞음), ④⑥ 결과가 `ai_results`에 저장됨 (2026-11-18). PR #8 반영 (2026-11-19, `feat/gateway-client` 브랜치): `Authorization: Bearer` 토큰, 엣지 모델 승격 때 `POST /api/v1/models` 등록 + `PUT /api/v1/ota/targets/{종류}` 배포 지정(`core/deploy.py`, 롤백은 예전 버전 재승격), export의 diagnostics로 부하 측정 판정 학습(`POST /train/load_esr`)과 중단된 phase 제외. 실제 Gateway develop으로 확인: 실측 3세션(텔레메트리 5,487행, diagnostics 657건)을 MQTT로 넣고 부하 측정 81건으로 학습 → 게이트 통과 → `load_classifier-v1` 등록·배포 지정, Gateway에서 받은 파일 체크섬이 MLOps 패키지와 같음, ② v1 → v2 → v1 롤백, 토큰 없으면 401 (2026-11-19). 세션이 적을 때 val이 비어 게이트가 막던 것도 고침(`measured.assign_splits`). AI 결과 형식은 [AI_RESULTS](AI_RESULTS.md) (2026-11-25: 대시보드 조회 API용으로 `results.kind`, ④⑥ 측정 시각 `start_at`·`end_at`, ⑤ `cell`·`pack_id`, ⑥ `truncated` 추가. 예시 JSON을 Gateway 담당에게 전달) |
 
 ## 실측 복합 고장 (리그 772 에피소드, 2026-11-23) — [자세히](results/2026-11-23_fault_dataset.md)
 
@@ -41,7 +41,7 @@ lab-pc `~/cloudaiot/mlops_wip/faults/data/`, 결과는 WSL `~/cellguard/가져�
 - 부하 판정은 셀별 기준만 다시 맞췄는데 오경보 37 → 0
 - ③ 멀티레이블: 셀별 복합 고장 라벨로 학습. 임계값은 val 에피소드 재생 매크로 F1로 고름 (leak 0.9, heat 0.85)
 - ③ 학습에서 주입 뒤 애매 구간은 주입한 셀만 뺀다. 모든 셀에서 빼면 충전 직후 자연 이완을 정상으로 못 배워 누설 오경보가 크게 늘었다
-- 서버 등록(2026-11-23): ② v5, 부하 판정 v2 운영 승격, ③ v3 멀티레이블 draft. 엣지 v3 코드(`cg_ai.Ota.install_file`)로 ② v5·부하 판정 v2 설치 통과 확인. Pi에는 아직 안 올라감 (하드웨어 담당이 설치)
+- 서버 등록(2026-11-23): ② v5, 부하 판정 v2 운영 승격, ③ v3 멀티레이블 draft. 엣지 v3 코드(`cg_ai.Ota.install_file`)로 ② v5·부하 판정 v2 설치 통과 확인. 하드웨어 담당이 data-collector PR #2(멀티레이블 ③ 지원)와 새 모델을 Pi에 적용했다고 전달받음 (2026-11-25, PR은 아직 열림)
 
 ## 실측 결과 (리그 14세션, 2026-11-11) — [자세히](results/2026-11-11_measured.md)
 
@@ -160,7 +160,7 @@ hardware, docs, arudino-firmware, data-collector, data-generator (하드웨어 �
    남은 것: ② 휴지 중 셀 간 전압 기울기 점수(누설), 수집기 1.3.3·펌웨어 0.1.9 코드가 GitHub에 올라오면 입력 형식 재확인
 4. (완료 2026-11-11) Ren 데이터로 ⑤ 학습·평가. 남은 것: 서버 저장소 등록, 리그 셀에 쓰기 위한 보정
 5. 엣지 담당에게 `edge_ref/`, Gateway 담당에게 `docs/API.md` 공유
-6. (완료 2026-11-23) 실측 복합 고장 데이터셋으로 ②③·부하 판정 재학습, 엣지 판정 재생 비교. 서버 등록 완료(② v5, 부하 판정 v2 운영, ③ v3 draft). 남은 것: Pi 설치, 엣지 멀티레이블 지원 후 ③ v3 승격
+6. (완료 2026-11-23) 실측 복합 고장 데이터셋으로 ②③·부하 판정 재학습, 엣지 판정 재생 비교. 서버 등록 완료(② v5, 부하 판정 v2 운영, ③ v3 draft). Pi 적용(2026-11-25 전달받음). 남은 것: 서버 ③ v3 승격, 새 모델로 돈 Pi 기록으로 재생 결과 확인
 
 ## 작업 환경 메모
 

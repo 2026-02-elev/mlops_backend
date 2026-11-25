@@ -1,0 +1,26 @@
+{
+  "schema_version": "ai_result_v1",
+  "result_id": "mlops-rul-dc9b01b93fdf47cc8945",
+  "run_id": null,
+  "device_id": "cellguard-pi-01",
+  "model_version": "rul-v1",
+  "analyzed_at": "2026-11-25T07:05:19.923581Z",
+  "results": {
+    "kind": "rul",
+    "rul": {
+      "pack_id": "pack-01",
+      "cell": 3,
+      "rul_cycles": 346,
+      "interval_95": [
+        0,
+        3177
+      ],
+      "soh_pct": 86.45,
+      "esr_ratio": 0.825,
+      "current_cycle": 1000.0,
+      "unit": "cycles",
+      "eol_soh": 0.85
+    },
+    "source": "mlops"
+  }
+}

@@ -93,6 +93,39 @@ def _diagnostics():
     return rows
 
 
+def ai_result_errors(doc):
+    """api-gateway develop(PR #11)의 ai_result_v1 스키마와 값 검사 중 MLOps 결과에 걸릴 수 있는 규칙."""
+    res, errors = doc["results"], []
+    kind = res.get("kind")
+    if kind not in ("degradation", "rul", "anomaly") or set(res) != {"kind", kind}:
+        return [f"results 키는 kind와 {kind}만 허용: {sorted(res)}"]
+    r = res[kind]
+    if kind == "degradation":
+        points = r.get("points") or []
+        if not 1 <= len(points) <= 200 or not r.get("latest") or r.get("n_points", 0) < len(points):
+            errors.append("points 1~200개, latest, n_points")
+        for p in points + [r.get("latest") or {}]:
+            if not (isinstance(p.get("start_at"), str) and isinstance(p.get("end_at"), str)
+                    and isinstance(p.get("esr_jump_mv"), (int, float)) and p.get("cell", r["cell"]) == r["cell"]):
+                errors.append(f"점 형식: {p}")
+    elif kind == "rul":
+        lo, hi = r.get("interval_95") or [None, None]
+        if not (r.get("pack_id") and r.get("cell") in (1, 2, 3, 4) and isinstance(r.get("rul_cycles"), int)
+                and isinstance(lo, int) and isinstance(hi, int) and lo <= hi and r.get("unit") == "cycles"):
+            errors.append(f"rul 형식: {r}")
+    else:
+        segs = r.get("segments", [])
+        if not doc.get("run_id"):
+            errors.append("anomaly 결과에는 Gateway run_id가 필요합니다.")
+        if len(segs) > 100 or r["n_segments"] < len(segs) or (not r["truncated"] and r["n_segments"] != len(segs)):
+            errors.append("segments 개수")
+        for s in segs:
+            if not (isinstance(s.get("start_at"), str) and isinstance(s.get("end_at"), str)
+                    and s.get("suspect_cell") in (1, 2, 3, 4) and len(s.get("cell_share", [])) == 4):
+                errors.append(f"구간 형식: {s}")
+    return errors
+
+
 class FakeGateway(BaseHTTPRequestHandler):
     """PR #5·#8 규칙: export(정렬, start 포함·end 제외, LIMIT, diagnostics), /ai/results(스키마, 중복, 장비 FK),
     /models(multipart, 종류, 확장자, 같은 버전 409), /ota/targets(종류별 배포 버전), 쓰기 API Bearer 토큰."""
@@ -153,6 +186,9 @@ class FakeGateway(BaseHTTPRequestHandler):
                    or not doc.get("results") or not ISO.match(doc.get("analyzed_at", "")))
             if bad:
                 return self._send(400, {"error": "AI 결과 JSON 형식이 올바르지 않습니다."})
+            errors = ai_result_errors(doc)
+            if errors:
+                return self._send(400, {"error": "AI 분석 결과 값이 올바르지 않습니다.", "details": errors})
             if doc["device_id"] not in self.devices:
                 return self._send(400, {"error": "등록되지 않은 device_id입니다."})
             if doc["result_id"] in self.results:
@@ -261,23 +297,29 @@ def test_load_tests_from_gateway_diagnostics(gateway, monkeypatch):
         data_client.load_tests("pack-01", *RANGE)
 
 
+RUL = {"pack_id": "pack-01", "cell": 2, "rul_cycles": 1200, "interval_95": [900, 1500], "soh_pct": 92.1,
+       "esr_ratio": 1.05, "current_cycle": 500.0, "unit": "cycles", "eol_soh": 0.85}
+
+
 def test_publish_result_dedup_bearer_token_and_unknown_device(gateway, monkeypatch):
     from app.core import gateway_client
-    doc = gateway_client.make_ai_result("rul", {"rul_cycles": 1200}, "pi-test", "rul-v1")
-    assert set(doc) == AI_RESULT_KEYS
+    doc = gateway_client.make_ai_result("rul", RUL, "pi-test", "rul-v1")
+    assert set(doc) == AI_RESULT_KEYS and set(doc["results"]) == {"kind", "rul"}
     assert gateway_client.post_ai_result(doc)["created"] is True
     assert gateway_client.post_ai_result(doc)["created"] is False           # 같은 결과는 한 번만 저장
-    assert gateway_client.publish_result("rul", {"x": 1}, "pi-unknown", "rul-v1")["published"] is False
-    assert gateway_client.publish_result("rul", {"x": 1}, None, "rul-v1")["published"] is False
+    assert gateway_client.publish_result("rul", RUL, "pi-unknown", "rul-v1")["published"] is False
+    assert gateway_client.publish_result("rul", RUL, None, "rul-v1")["published"] is False
+    bad = gateway_client.publish_result("rul", {**RUL, "cell": None}, "pi-test", "rul-v1")   # Gateway 형식 검사
+    assert bad["published"] is False and bad["status"] == 400
 
     gateway.token = TOKEN
-    assert gateway_client.publish_result("rul", {"x": 1}, "pi-test", "rul-v1")["status"] == 401
+    assert gateway_client.publish_result("rul", RUL, "pi-test", "rul-v1")["status"] == 401
     monkeypatch.setenv("GATEWAY_TOKEN", TOKEN)
-    assert gateway_client.publish_result("rul", {"x": 1}, "pi-test", "rul-v1")["published"] is True
+    assert gateway_client.publish_result("rul", RUL, "pi-test", "rul-v1")["published"] is True
     assert gateway.seen_headers[-1].get("Authorization") == f"Bearer {TOKEN}"
 
     monkeypatch.setenv("GATEWAY_URL", "")
-    assert gateway_client.publish_result("rul", {"x": 1}, "pi-test", "rul-v1")["published"] is False
+    assert gateway_client.publish_result("rul", RUL, "pi-test", "rul-v1")["published"] is False
 
 
 def test_promotion_registers_edge_model_and_sets_target_with_rollback(gateway, monkeypatch):
@@ -341,31 +383,68 @@ def test_predict_errors_are_404_and_502_not_500(gateway, monkeypatch):
         assert c.post("/predict/degradation", json=q).status_code == 502
 
 
+def _charge_records(session, n=40):
+    """5초 휴지 뒤 충전하는 cycle 하나 (셀 3만 정전용량이 커서 덜 오름). ④ 점이 생기는 데이터."""
+    recs = []
+    for k in range(n):
+        v = [round(0.5 + s * max(0, k - 5), 4) for s in (0.005, 0.005, 0.004, 0.005)]
+        rec = _record(session, k, 1, "control", "charge", v)
+        rec["charge_commanded"] = k >= 5
+        recs.append(rec)
+    return recs
+
+
 def test_predict_degradation_saves_result_to_gateway(gateway, monkeypatch):
     monkeypatch.setenv("DATA_SOURCE", "gateway")
     from fastapi.testclient import TestClient
 
     from app.main import app
+    q = {"cell": 3, "start": _iso(RANGE[0]), "end": _iso(RANGE[1])}
     with TestClient(app) as c:
-        body = c.post("/predict/degradation", json={"cell": 3, "start": _iso(RANGE[0]), "end": _iso(RANGE[1])}).json()
+        empty = c.post("/predict/degradation", json=q).json()        # 충·방전 구간이 없으면 보낼 점이 없다
+        gateway.samples += [{"run_id": r["run_id"], "sample_at": r["timestamp_utc"], "record_status": "OK", "payload": r}
+                            for r in _charge_records("run-20261118T000000Z-cccc")]
+        body = c.post("/predict/degradation", json=q).json()
+    assert empty["gateway"]["published"] is False and "보낼 점이 없음" in empty["gateway"]["reason"]
     assert body["gateway"]["published"] is True, body["gateway"]
     saved = gateway.results[body["gateway"]["result_id"]]
     assert saved["device_id"] == "pi-test" and saved["model_version"].startswith("degradation-estimator-")
-    assert saved["results"]["degradation"]["cell"] == 3 and saved["results"]["source"] == "mlops"
-    assert saved["results"]["kind"] == "degradation"
+    assert set(saved["results"]) == {"kind", "degradation"} and saved["results"]["kind"] == "degradation"
+    deg = saved["results"]["degradation"]
+    assert deg["cell"] == 3 and deg["n_points"] == len(deg["points"]) == 1 and deg["latest"] == deg["points"][-1]
+
+
+def test_degradation_payload_keeps_only_points_gateway_accepts():
+    from app.routers.predict import degradation_payload
+    ok = {"start_at": "2026-11-18T00:00:05.000Z", "end_at": "2026-11-18T00:00:29.000Z", "esr_jump_mv": 5.0, "cell": 1}
+    record = {"pack_id": "pack-01", "cell": 1, "basis": "relative_to_pack_mean", "latest": {**ok, "esr_jump_mv": None},
+              "points": [ok, {**ok, "esr_jump_mv": None}, {**ok, "start_at": None}]}
+    p = degradation_payload(record)
+    assert p["points"] == [ok] and p["latest"] == ok and p["n_points"] == 1 and p["pack_id"] == "pack-01"
+    assert degradation_payload({**record, "points": record["points"][1:]}) is None
+
+
+def test_anomaly_payloads_split_by_gateway_run():
+    """⑥은 Gateway 실험(run)마다 따로 보낸다. Gateway run_id가 없는 구간은 못 보낸다."""
+    from app.routers.predict import anomaly_payloads
+    runs = [{"run_id": "s1#c1", "params": {"session_id": "s1"}}, {"run_id": "s1#c2", "params": {"session_id": "s1"}},
+            {"run_id": "s2#c1", "params": {"session_id": "s2"}}, {"run_id": "demo-normal-0", "params": {}}]
+    seg = {"start_at": "2026-11-18T00:00:00.000Z", "end_at": "2026-11-18T00:00:20.000Z", "max_error": 1.0,
+           "suspect_cell": 1, "cell_share": [0.7, 0.1, 0.1, 0.1]}
+    segments = [{**seg, "run_id": "s1#c1"}, {**seg, "run_id": "s1#c2"}, {**seg, "run_id": "demo-normal-0"},
+                {**seg, "run_id": "s1#c2", "start_at": None}]
+    payloads, skipped = anomaly_payloads(runs, segments, 0.66, "pack-01")
+    assert skipped == 1 and [s for s, _ in payloads] == ["s1", "s2"]
+    s1, s2 = (p for _, p in payloads)
+    assert (s1["runs"], s1["n_segments"], s1["truncated"]) == (2, 2, False) and len(s1["segments"]) == 2
+    assert (s2["runs"], s2["n_segments"], s2["segments"]) == (1, 0, [])
 
 
 def test_degradation_points_carry_measured_time():
     """④ 점에 실제 측정 시각(start_at, end_at)이 붙는다. 충전 구간 하나 (5초부터 29초까지)."""
     from app.core import telemetry
     from app.pipelines import degradation
-    recs = []
-    for k in range(30):
-        v = [round(0.5 + s * max(0, k - 5), 4) for s in (0.005, 0.005, 0.004, 0.005)]
-        rec = _record(SESSIONS[0], k, 1, "control", "charge", v)
-        rec["charge_commanded"] = k >= 5
-        recs.append(rec)
-    points = degradation.estimate(telemetry.from_records(recs))
+    points = degradation.estimate(telemetry.from_records(_charge_records(SESSIONS[0], n=30)))
     assert len(points) == 4 and all(ISO.match(p["start_at"]) for p in points)
     assert {p["start_at"] for p in points} == {_iso(T0 + timedelta(seconds=5))}
     assert {p["end_at"] for p in points} == {_iso(T0 + timedelta(seconds=29))}

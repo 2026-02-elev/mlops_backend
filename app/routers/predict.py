@@ -2,6 +2,8 @@
 
 GATEWAY_URL이 있으면 결과를 Gateway의 POST /api/v1/ai/results(ai_result_v1)에도 저장한다.
 응답의 "gateway" 칸에 저장 여부가 나온다. Gateway 저장이 실패해도 분석 응답은 그대로 돌려준다.
+Gateway가 결과 형식을 검사하므로(api-gateway schemas/ai_result_v1.schema.json) 그 검사를 통과하는 것만 보낸다
+(형식은 docs/AI_RESULTS.md).
 """
 from datetime import datetime, timezone
 
@@ -60,11 +62,21 @@ def degradation(req: CellQuery):
     result = degradation_pipeline.trend(degradation_pipeline.estimate_runs(runs), req.cell)
     record = {"pack_id": req.pack_id, "source": sorted({r["source"] for r in runs}), "estimated_at": _now(), **result}
     store.append("degradation", {k: v for k, v in record.items() if k != "points"})
-    summary = {k: v for k, v in record.items() if k != "points"}
-    record["gateway"] = gateway_client.publish_result(
-        "degradation", {**summary, "n_points": len(result["points"]), "points": result["points"][-MAX_POINTS:]},
-        _device(req.device_id, runs), f"degradation-estimator-{config.VERSION}", _session(runs))
+    payload = degradation_payload(record)
+    record["gateway"] = (gateway_client.publish_result(
+        "degradation", payload, _device(req.device_id, runs), f"degradation-estimator-{config.VERSION}", _session(runs))
+        if payload else {"published": False, "reason": "보낼 점이 없음 (측정 시각과 전환 순간 전압 점프가 있는 충·방전 구간이 없음)"})
     return record
+
+
+def degradation_payload(record: dict) -> dict | None:
+    """④ 결과에서 Gateway에 보낼 부분. 측정 시각이나 전환 순간 전압 점프(esr_jump_mv)가 없는 점은 Gateway가 받지 않아서 뺀다.
+    latest와 n_points도 보낸 점 기준이다. 보낼 점이 없으면 None."""
+    points = [p for p in record["points"] if p["esr_jump_mv"] is not None and p["start_at"] and p["end_at"]]
+    if not points:
+        return None
+    summary = {k: v for k, v in record.items() if k not in ("points", "latest", "gateway")}
+    return {**summary, "latest": points[-1], "n_points": len(points), "points": points[-MAX_POINTS:]}
 
 
 @router.post("/rul", responses={409: {"description": "운영 중인 ⑤ 모델이 없음"}})
@@ -102,12 +114,35 @@ def anomaly(req: PackQuery):
     record = {"pack_id": req.pack_id, "model_version": version, "threshold": det.cfg["threshold"],
               "runs": len(runs), "segments": segments, "predicted_at": _now()}
     store.append("anomaly", {k: v for k, v in record.items() if k != "segments"} | {"n_segments": len(segments)})
-    record["gateway"] = gateway_client.publish_result(
-        "anomaly", {"pack_id": req.pack_id, "threshold": det.cfg["threshold"], "runs": len(runs),
-                    "n_segments": len(segments), "truncated": len(segments) > MAX_SEGMENTS,
-                    "segments": strongest(segments, MAX_SEGMENTS)},
-        _device(req.device_id, runs), f"anomaly-{version}", _session(runs))
+    device = _device(req.device_id, runs)
+    payloads, skipped = anomaly_payloads(runs, segments, det.cfg["threshold"], req.pack_id)
+    sent = [{"run_id": run_id, **gateway_client.publish_result("anomaly", p, device, f"anomaly-{version}", run_id)}
+            for run_id, p in payloads]
+    record["gateway"] = {"published": any(s["published"] for s in sent), "results": sent, "skipped_runs": skipped}
+    if not payloads:
+        record["gateway"]["reason"] = "Gateway run_id가 있는 데이터가 없음 (⑥ 결과는 실험마다 따로 저장함)"
     return record
+
+
+def anomaly_payloads(runs: list[dict], segments: list[dict], threshold: float,
+                     pack_id: str) -> tuple[list[tuple[str, dict]], int]:
+    """⑥ 결과를 Gateway 실험(run)마다 나눈다. Gateway는 ⑥ 결과에 run_id를 요구하기 때문이다.
+    ([(Gateway run_id, 보낼 결과)], Gateway run_id가 없어 못 보내는 MLOps 구간 수). 측정 시각이 없는 의심 구간은 뺀다."""
+    session_of = {r["run_id"]: (r.get("params") or {}).get("session_id") for r in runs}
+    groups, skipped = {}, 0
+    for r in runs:
+        s = session_of[r["run_id"]]
+        if s is None:
+            skipped += 1
+            continue
+        groups.setdefault(s, {"runs": 0, "segments": []})["runs"] += 1
+    for seg in segments:
+        s = session_of.get(seg["run_id"])
+        if s is not None and seg["start_at"] and seg["end_at"]:
+            groups[s]["segments"].append(seg)
+    return [(s, {"pack_id": pack_id, "threshold": threshold, "runs": g["runs"], "n_segments": len(g["segments"]),
+                 "truncated": len(g["segments"]) > MAX_SEGMENTS, "segments": strongest(g["segments"], MAX_SEGMENTS)})
+            for s, g in groups.items()], skipped
 
 
 def strongest(segments: list[dict], n: int) -> list[dict]:

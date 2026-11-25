@@ -1,10 +1,10 @@
 {
   "schema_version": "ai_result_v1",
-  "result_id": "mlops-degradation-a54624f6771b437c8882",
+  "result_id": "mlops-degradation-538e20186c624f788e5f",
   "run_id": "edge-20261117T154401Z-b51f",
   "device_id": "cellguard-pi-01",
   "model_version": "degradation-estimator-0.6.0",
-  "analyzed_at": "2026-11-25T07:05:17.295092Z",
+  "analyzed_at": "2026-11-25T08:40:40.264414Z",
   "results": {
     "kind": "degradation",
     "degradation": {
@@ -13,7 +13,7 @@
         "measured_fault_episodes",
         "measured_fault_episodes_fault"
       ],
-      "estimated_at": "2026-11-25T07:05:17+00:00",
+      "estimated_at": "2026-11-25T08:40:40+00:00",
       "cell": 3,
       "basis": "relative_to_pack_mean",
       "latest": {
@@ -83,7 +83,6 @@
           "esr_change_pct": -32.21
         }
       ]
-    },
-    "source": "mlops"
+    }
   }
 }

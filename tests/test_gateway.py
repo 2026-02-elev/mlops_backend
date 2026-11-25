@@ -352,6 +352,36 @@ def test_predict_degradation_saves_result_to_gateway(gateway, monkeypatch):
     saved = gateway.results[body["gateway"]["result_id"]]
     assert saved["device_id"] == "pi-test" and saved["model_version"].startswith("degradation-estimator-")
     assert saved["results"]["degradation"]["cell"] == 3 and saved["results"]["source"] == "mlops"
+    assert saved["results"]["kind"] == "degradation"
+
+
+def test_degradation_points_carry_measured_time():
+    """④ 점에 실제 측정 시각(start_at, end_at)이 붙는다. 충전 구간 하나 (5초부터 29초까지)."""
+    from app.core import telemetry
+    from app.pipelines import degradation
+    recs = []
+    for k in range(30):
+        v = [round(0.5 + s * max(0, k - 5), 4) for s in (0.005, 0.005, 0.004, 0.005)]
+        rec = _record(SESSIONS[0], k, 1, "control", "charge", v)
+        rec["charge_commanded"] = k >= 5
+        recs.append(rec)
+    points = degradation.estimate(telemetry.from_records(recs))
+    assert len(points) == 4 and all(ISO.match(p["start_at"]) for p in points)
+    assert {p["start_at"] for p in points} == {_iso(T0 + timedelta(seconds=5))}
+    assert {p["end_at"] for p in points} == {_iso(T0 + timedelta(seconds=29))}
+
+
+def test_ai_result_kind_time_and_strongest_segments():
+    """대시보드가 종류로 거르고 실제 시각으로 그리는 데 쓰는 값 (docs/AI_RESULTS.md)."""
+    from app.core import gateway_client, telemetry
+    from app.routers.predict import strongest
+    doc = gateway_client.make_ai_result("anomaly", {"n_segments": 0}, "pi-test", "anomaly-v2")
+    assert doc["results"]["kind"] == "anomaly" and doc["result_id"].startswith("mlops-anomaly-")
+    segs = [{"max_error": e} for e in (4.0, 1.0, 5.0, 2.0)]
+    assert [s["max_error"] for s in strongest(segs, 2)] == [4.0, 5.0]      # 큰 것만, 시간 순서는 그대로
+    run = {"ts": np.array([telemetry.epoch_s("2026-11-18T03:00:00Z"), telemetry.epoch_s(None)])}
+    assert telemetry.iso_at(run, 0) == "2026-11-18T03:00:00.000Z"
+    assert telemetry.iso_at(run, 1) is None and telemetry.iso_at({}, 0) is None
 
 
 def test_train_load_esr_on_server_from_gateway(gateway, monkeypatch):

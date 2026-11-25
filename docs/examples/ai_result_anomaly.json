@@ -1,0 +1,66 @@
+{
+  "schema_version": "ai_result_v1",
+  "result_id": "mlops-anomaly-870b924fcbba46699eb3",
+  "run_id": "edge-20261117T154401Z-b51f",
+  "device_id": "cellguard-pi-01",
+  "model_version": "anomaly-v2",
+  "analyzed_at": "2026-11-25T07:05:18.406136Z",
+  "results": {
+    "kind": "anomaly",
+    "anomaly": {
+      "pack_id": "pack-01",
+      "threshold": 0.658834,
+      "runs": 114,
+      "n_segments": 133,
+      "truncated": true,
+      "segments": [
+        {
+          "run_id": "edge-20261117T154401Z-b51f:e00066",
+          "t_start": 59.916,
+          "t_end": 98.862,
+          "start_at": "2026-11-18T07:15:59.583Z",
+          "end_at": "2026-11-18T07:16:38.529Z",
+          "max_error": 3.5424,
+          "cell_share": [
+            0.624,
+            0.17,
+            0.103,
+            0.103
+          ],
+          "suspect_cell": 1
+        },
+        {
+          "run_id": "edge-20261117T154401Z-b51f:e00067",
+          "t_start": 29.958,
+          "t_end": 58.918,
+          "start_at": "2026-11-18T07:20:50.185Z",
+          "end_at": "2026-11-18T07:21:19.145Z",
+          "max_error": 0.9557,
+          "cell_share": [
+            0.292,
+            0.15,
+            0.217,
+            0.34
+          ],
+          "suspect_cell": 4
+        },
+        {
+          "run_id": "edge-20261117T154401Z-b51f:e00068",
+          "t_start": 69.904,
+          "t_end": 108.851,
+          "start_at": "2026-11-18T07:25:19.813Z",
+          "end_at": "2026-11-18T07:25:58.759Z",
+          "max_error": 11.3243,
+          "cell_share": [
+            0.134,
+            0.144,
+            0.676,
+            0.046
+          ],
+          "suspect_cell": 3
+        }
+      ]
+    },
+    "source": "mlops"
+  }
+}

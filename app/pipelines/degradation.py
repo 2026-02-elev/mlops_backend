@@ -79,7 +79,8 @@ def estimate(run: dict) -> list[dict]:
                 esr_abs = jm / 1000 / np.mean(di)
         for k in range(len(dv)):
             rows.append({
-                "run_id": run["run_id"], "t_start": float(run["t"][s]), "t_end": float(run["t"][e]),
+                "run_id": run["run_id"], "t_start": round(float(run["t"][s]), 3), "t_end": round(float(run["t"][e]), 3),
+                "start_at": telemetry.iso_at(run, s), "end_at": telemetry.iso_at(run, e),
                 "regime": "charge" if r == 1 else "discharge", "cell": k + 1,
                 "rel_capacitance": round(float(rel_cap[k]), 4),
                 "capacitance_f": None if cap_abs is None else round(float(abs(cap_abs[k])), 4),

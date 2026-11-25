@@ -79,10 +79,11 @@ def rul(req: RulRequest):
         raise HTTPException(422, f"이력이 최소 {rul_pipeline.MIN_POINTS}개 필요함")
     result = rul_pipeline.predict(registry.read_file("rul", production["version"], "model.pkl"),
                                   req.cycle, req.capacitance_f, req.esr_ohm)
-    record = {**result, "model_version": production["version"], "predicted_at": _now()}
+    target = {"pack_id": req.pack_id, "cell": req.cell}
+    record = {**target, **result, "model_version": production["version"], "predicted_at": _now()}
     store.append("rul", record)
     record["gateway"] = gateway_client.publish_result(
-        "rul", {**result, "unit": "cycles", "eol_soh": rul_pipeline.EOL_SOH},
+        "rul", {**target, **result, "unit": "cycles", "eol_soh": rul_pipeline.EOL_SOH},
         _device(req.device_id), f"rul-{production['version']}")
     return record
 
@@ -103,6 +104,13 @@ def anomaly(req: PackQuery):
     store.append("anomaly", {k: v for k, v in record.items() if k != "segments"} | {"n_segments": len(segments)})
     record["gateway"] = gateway_client.publish_result(
         "anomaly", {"pack_id": req.pack_id, "threshold": det.cfg["threshold"], "runs": len(runs),
-                    "n_segments": len(segments), "segments": segments[:MAX_SEGMENTS]},
+                    "n_segments": len(segments), "truncated": len(segments) > MAX_SEGMENTS,
+                    "segments": strongest(segments, MAX_SEGMENTS)},
         _device(req.device_id, runs), f"anomaly-{version}", _session(runs))
     return record
+
+
+def strongest(segments: list[dict], n: int) -> list[dict]:
+    """최대 오차가 큰 n개를 원래(시간) 순서대로. 앞에서부터 자르면 뒤쪽의 강한 구간이 빠진다."""
+    keep = sorted(sorted(range(len(segments)), key=lambda k: -segments[k]["max_error"])[:n])
+    return [segments[k] for k in keep]

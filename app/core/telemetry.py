@@ -8,7 +8,8 @@
 run 하나 = 끊김 없이 이어진 기록 하나. 형식:
     run_id, source, split          식별자, synthetic/measured_*, train/val/test
     t (T,)                         경과 시간 [s]
-    v (T,4)                        셀 전압 [V], 무효면 NaN
+    ts (T,)                        측정 시각 (timestamp_utc, epoch 초). 없으면 NaN. 결과에 실제 시각을 붙일 때만 쓴다
+    v (T,4)                       셀 전압 [V], 무효면 NaN
     i (T,)                         팩 전류 [A] (충전 +, 방전 -), 없으면 NaN
     temp (T,4)                     셀 온도 [°C], 무효면 NaN
     charge, discharge (T,)         Nano가 명령한 충·방전 상태
@@ -20,6 +21,7 @@ run 하나 = 끊김 없이 이어진 기록 하나. 형식:
 """
 import json
 import zlib
+from datetime import datetime, timezone
 from pathlib import Path
 
 import numpy as np
@@ -62,6 +64,25 @@ def _label_from_truth(t) -> list[int]:
     return out
 
 
+def epoch_s(x) -> float:
+    """ISO 8601 시각 → epoch 초. 없거나 읽을 수 없으면 NaN."""
+    if not x:
+        return np.nan
+    try:
+        t = datetime.fromisoformat(str(x).replace("Z", "+00:00"))
+    except ValueError:
+        return np.nan
+    return (t if t.tzinfo else t.replace(tzinfo=timezone.utc)).timestamp()
+
+
+def iso_at(run: dict, k: int) -> str | None:
+    """run의 k번째 시점의 실제 시각 (UTC ISO 8601, ms). 시각이 없는 run이면 None."""
+    ts = run.get("ts")
+    if ts is None or not 0 <= k < len(ts) or not np.isfinite(ts[k]):
+        return None
+    return datetime.fromtimestamp(float(ts[k]), timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
 def from_records(records: list[dict], truth: list[dict] | None = None, run_id: str | None = None,
                  split: str | None = None, params: dict | None = None) -> dict:
     """normalized_sample_v1 레코드 목록 → run 하나."""
@@ -87,6 +108,7 @@ def from_records(records: list[dict], truth: list[dict] | None = None, run_id: s
         "source": records[0].get("source", ""),
         "split": split or split_of(run_id),
         "t": np.asarray(t),
+        "ts": np.array([epoch_s(r.get("timestamp_utc")) for r in records], dtype=float),
         "v": v,
         "i": cur,
         "temp": temp,

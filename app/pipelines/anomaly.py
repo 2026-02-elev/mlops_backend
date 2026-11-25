@@ -130,15 +130,19 @@ class Detector:
         out, cur = [], None
         for e, er, sh in zip(ends, err, share):
             if er > self.cfg["threshold"]:
-                t0, t1 = float(run["t"][e - self.window_s + 1]), float(run["t"][e])
+                k0 = e - self.window_s + 1
+                t0, t1 = float(run["t"][k0]), float(run["t"][e])
                 if cur and t0 <= cur["t_end"]:
-                    cur["t_end"] = t1
+                    cur["t_end"], cur["end_at"] = t1, telemetry.iso_at(run, e)
                     if er > cur["max_error"]:
                         cur["max_error"], cur["cell_share"] = float(er), sh
                 else:
-                    cur = {"run_id": run["run_id"], "t_start": t0, "t_end": t1, "max_error": float(er), "cell_share": sh}
+                    cur = {"run_id": run["run_id"], "t_start": t0, "t_end": t1,
+                           "start_at": telemetry.iso_at(run, k0), "end_at": telemetry.iso_at(run, e),
+                           "max_error": float(er), "cell_share": sh}
                     out.append(cur)
         for s in out:
+            s["t_start"], s["t_end"] = round(s["t_start"], 3), round(s["t_end"], 3)
             s["max_error"] = round(s["max_error"], 4)
             s["suspect_cell"] = int(np.argmax(s["cell_share"])) + 1
             s["cell_share"] = np.round(np.asarray(s["cell_share"], dtype=float), 3).tolist()

@@ -1542,6 +1542,32 @@
             "title": "Esr Ohm",
             "description": "사이클별 내부저항 (Ω)"
           },
+          "pack_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pack Id",
+            "description": "이력의 팩 ID. 결과에 그대로 적는다"
+          },
+          "cell": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 4.0,
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cell",
+            "description": "이력의 셀 번호 1~4. 결과에 그대로 적는다 (대시보드가 셀별로 보여 줌)"
+          },
           "device_id": {
             "anyOf": [
               {

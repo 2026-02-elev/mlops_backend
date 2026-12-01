@@ -130,6 +130,7 @@ class FakeGateway(BaseHTTPRequestHandler):
     """PR #5·#8 규칙: export(정렬, start 포함·end 제외, LIMIT, diagnostics), /ai/results(스키마, 중복, 장비 FK),
     /models(multipart, 종류, 확장자, 같은 버전 409), /ota/targets(종류별 배포 버전), 쓰기 API Bearer 토큰."""
     samples, diagnostics, results, models, targets = [], [], {}, {}, {}
+    deployments, predictions, calibrations = [], [], {}
     devices, token, seen_headers = {"pi-test"}, None, []
 
     def log_message(self, *a):
@@ -155,9 +156,29 @@ class FakeGateway(BaseHTTPRequestHandler):
     def _body(self):
         return self.rfile.read(int(self.headers.get("Content-Length", 0)))
 
+    def _list(self, items, q):
+        """목록 API 공통 형식 {total, has_more, items} (offset·limit 1~1000)."""
+        offset, limit = int(q.get("offset", 0)), int(q.get("limit", 100))
+        if not 1 <= limit <= 1000:
+            return self._send(400, {"error": "limit은 1~1000"})
+        page = items[offset:offset + limit]
+        return self._send(200, {"total": len(items), "has_more": offset + len(page) < len(items), "items": page})
+
     def do_GET(self):
         u = urlparse(self.path)
         q = {k: v[0] for k, v in parse_qs(u.query).items()}
+        if not self._authorized():
+            return
+        if u.path == "/api/v1/ota/deployments":
+            rows = [d for d in self.deployments if all(not q.get(k) or d[k] == q[k] for k in ("device_id", "model_name"))]
+            return self._list(sorted(rows, key=lambda d: d["deployed_at"], reverse=True), q)
+        m = re.match(r"^/api/v1/devices/([^/]+)/ai-predictions$", u.path)
+        if m:
+            if m.group(1) not in self.devices:
+                return self._send(404, {"error": {"code": "NOT_FOUND", "message": "장비가 없습니다."}})
+            rows = [p if q.get("include_payload") == "true" else {k: v for k, v in p.items() if k != "payload"}
+                    for p in self.predictions if p["device_id"] == m.group(1)]
+            return self._list(rows, q)
         if u.path != "/api/v1/datasets/export":
             return self._send(404, {"error": "not found"})
         limit = int(q.get("limit", 1000))
@@ -218,6 +239,15 @@ class FakeGateway(BaseHTTPRequestHandler):
         self._send(404, {"error": "not found"})
 
     def do_PUT(self):
+        cal = re.match(r"^/api/v1/packs/([^/]+)/calibration$", urlparse(self.path).path)
+        if cal:
+            if not self._authorized():
+                return
+            body = json.loads(self._body())
+            if not isinstance(body.get("cell_gain"), list):
+                return self._send(400, {"error": "cell_gain이 필요합니다."})
+            FakeGateway.calibrations[cal.group(1)] = body
+            return self._send(200, {"pack_id": cal.group(1), "updated_at": _iso(T0)})
         m = re.match(r"^/api/v1/ota/targets/([a-z_]+)$", urlparse(self.path).path)
         if not m:
             return self._send(404, {"error": "not found"})
@@ -237,6 +267,7 @@ class FakeGateway(BaseHTTPRequestHandler):
 def gateway(monkeypatch, tmp_path):
     FakeGateway.samples, FakeGateway.diagnostics = _samples(), _diagnostics()
     FakeGateway.results, FakeGateway.models, FakeGateway.targets = {}, {}, {}
+    FakeGateway.deployments, FakeGateway.predictions, FakeGateway.calibrations = [], [], {}
     FakeGateway.token, FakeGateway.seen_headers = None, []
     srv = ThreadingHTTPServer(("127.0.0.1", 0), FakeGateway)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
@@ -245,7 +276,8 @@ def gateway(monkeypatch, tmp_path):
     monkeypatch.setenv("MODEL_DIR", str(tmp_path / "models"))
     monkeypatch.setenv("DATA_DIR", str(tmp_path / "data"))
     monkeypatch.setenv("RETRAIN_INTERVAL_MIN", "0")
-    for k in ("GATEWAY_TOKEN", "GATEWAY_TOKEN_HEADER", "DATA_SOURCE"):
+    monkeypatch.setenv("PREDICT_INTERVAL_MIN", "0")
+    for k in ("GATEWAY_TOKEN", "GATEWAY_TOKEN_HEADER", "DATA_SOURCE", "DEVICE_ID"):
         monkeypatch.delenv(k, raising=False)
     yield FakeGateway
     srv.shutdown()
@@ -477,3 +509,271 @@ def test_train_load_esr_on_server_from_gateway(gateway, monkeypatch):
     model = registry.load_model("load_esr", job["version"])
     assert m["metrics"]["n_tests"]["train"] == 2 * (36 + 36 + 1 + 1)
     assert model["type"] == "load_esr_check" and np.isfinite(model["threshold"]) and model["threshold"] >= 4.0
+
+
+# ---- 명세 맞춤 (feat/spec-alignment): 기본 데이터 소스, 서버 AI 주기 실행, 보정·배포 이력·오경보율, 엣지 모델 시딩 ----
+
+def _add_charge_session(gateway, session="run-20261118T000000Z-cccc"):
+    gateway.samples += [{"run_id": r["run_id"], "sample_at": r["timestamp_utc"], "record_status": "OK", "payload": r}
+                        for r in _charge_records(session)]
+
+
+def test_default_data_source_is_gateway_and_failures_are_reported_not_raised(gateway, monkeypatch):
+    """기본은 gateway. Gateway가 없거나(빈 URL·닫힌 포트) 토큰이 틀려도(401) 예외 대신 상태로 남고 서비스는 돈다."""
+    from fastapi.testclient import TestClient
+
+    from app import config
+    from app.core import gateway_client, server_ai
+    from app.main import app
+    assert config.data_source() == "gateway"
+    assert gateway_client._hint(401).startswith(" (GATEWAY_TOKEN") and "의존 서비스" in gateway_client._hint(503)
+
+    gateway.token = TOKEN                                         # 토큰이 없으면 401
+    bad = server_ai.run_once(end=RANGE[1])
+    assert bad["status"] == "gateway_error" and "401" in bad["reason"] and "GATEWAY_TOKEN" in bad["reason"]
+    assert server_ai.status()["last_error"] == bad["reason"]
+
+    monkeypatch.setattr(gateway_client, "RETRIES", 1)
+    monkeypatch.setenv("GATEWAY_URL", "")
+    with TestClient(app) as c:
+        assert c.get("/health").json()["data_source"] == "gateway"
+        assert c.get("/health").json()["gateway_configured"] is False
+        assert c.post("/predict/degradation", json={"cell": 1}).status_code == 502
+        assert c.post("/packs/pack-01/calibrate").status_code == 502
+        mon = c.get("/monitoring/residual").json()
+        assert mon["status"] == "gateway_error" and mon["drift"] is False
+        assert c.post("/scheduler/predict").json()["status"] == "gateway_error"
+        assert c.get("/scheduler").json()["server_ai"]["ticks"] >= 1
+
+
+def test_server_ai_run_publishes_degradation_once_and_reports_skips(gateway, monkeypatch):
+    """주기 실행 한 번: ④는 셀마다 Gateway에 저장, ⑤⑥은 운영 모델이 없어서 건너뛴 이유를 남긴다. 같은 결과는 다시 안 보낸다."""
+    from fastapi.testclient import TestClient
+
+    from app.core import server_ai
+    from app.main import app
+    _add_charge_session(gateway)
+    first = server_ai.run_once(end=RANGE[1], window_hours=2)
+    assert first["status"] == "ok" and first["published"]["degradation"] == 4, first
+    group = next(g for g in first["groups"] if g["degradation"][0]["published"])
+    assert group["device_id"] == "pi-test" and group["pack_id"] == "pack-01"
+    assert all("운영 중인 ⑤ 모델 없음" in r["reason"] for r in group["rul"])
+    assert "운영 중인 ⑥ 모델 없음" in group["anomaly"][0]["reason"]
+    saved = [d for d in gateway.results.values() if d["results"]["kind"] == "degradation"]
+    assert len(saved) == 4 and {d["results"]["degradation"]["cell"] for d in saved} == {1, 2, 3, 4}
+
+    second = server_ai.run_once(end=RANGE[1], window_hours=2)
+    assert second["published"]["degradation"] == 0 and len(gateway.results) == 4
+    assert any(r.get("unchanged") for g in second["groups"] for r in g["degradation"])
+
+    with TestClient(app) as c:
+        st = c.get("/scheduler").json()["server_ai"]
+        assert st["interval_min"] == 0 and st["running"] is False and st["data_source"] == "gateway"
+        assert st["last_summary"]["status"] == "ok" and st["max_samples"] == 30000
+
+
+def test_server_ai_feeds_degradation_history_into_rul_and_runs_anomaly(gateway, monkeypatch):
+    """④ 절대값 이력이 쌓이면 ⑤를 돌려 저장하고, 운영 ⑥ 모델이 있으면 실험(run)마다 의심 구간을 저장한다."""
+    from fastapi.testclient import TestClient
+
+    from app.core import server_ai, store
+    from app.main import app
+    from app.pipelines import rul
+    monkeypatch.setenv("DATA_SOURCE", "demo")
+    with TestClient(app) as c:
+        for model, body in (("rul", {"dataset": "synthetic", "auto_promote": True}), ("anomaly", {"auto_promote": True})):
+            job = c.post(f"/train/{model}", json=body).json()
+            assert c.get(f"/train/jobs/{job['job_id']}").json()["promoted"] is True
+    cells = rul.synthetic()["syn00"]
+    seen = cells["cycle"] <= 1000
+    for k, (cap, esr) in enumerate(zip(cells["cap"][seen][::4], cells["esr"][seen][::4])):
+        store.append(server_ai.HISTORY, {"device_id": "pi-test", "pack_id": "pack-01", "cell": 2, "run_id": f"r{k}",
+                                         "start_at": f"2026-11-{1 + k // 24:02d}T{k % 24:02d}:00:00.000Z",
+                                         "regime": "charge", "capacitance_f": float(cap), "esr_ohm": float(esr)})
+    assert len(server_ai.rul_history("pi-test", "pack-01", 2)["cycle"]) >= rul.MIN_POINTS
+
+    monkeypatch.setenv("DATA_SOURCE", "gateway")
+    out = server_ai.run_once(end=RANGE[1], window_hours=2)
+    assert out["status"] == "ok", out
+    group = out["groups"][0]
+    cell2 = next(r for r in group["rul"] if r["cell"] == 2)
+    assert cell2["published"] is True, cell2
+    assert all("④ 절대값 이력" in r["reason"] for r in group["rul"] if r["cell"] != 2)   # INA219 전류 없으면 이력이 없다
+    kinds = [d["results"]["kind"] for d in gateway.results.values()]
+    assert kinds.count("rul") == 1 and kinds.count("anomaly") == len(SESSIONS), out
+    rul_doc = next(d for d in gateway.results.values() if d["results"]["kind"] == "rul")
+    assert rul_doc["model_version"].startswith("rul-v") and rul_doc["results"]["rul"]["cell"] == 2
+    assert all(d["run_id"] in SESSIONS for d in gateway.results.values() if d["results"]["kind"] == "anomaly")
+
+
+def test_server_ai_loop_starts_only_when_interval_set(gateway, monkeypatch):
+    from app.core import server_ai
+    monkeypatch.setenv("PREDICT_INTERVAL_MIN", "0")
+    server_ai.start()
+    assert server_ai.status()["running"] is False
+    monkeypatch.setenv("PREDICT_INTERVAL_MIN", "60")
+    monkeypatch.setenv("PREDICT_START_DELAY_S", "3600")          # 시험 중에는 실제로 돌지 않게
+    server_ai.start()
+    try:
+        assert server_ai.status()["running"] is True and server_ai.status()["interval_min"] == 60
+    finally:
+        server_ai.stop()
+    assert server_ai.status()["running"] is False
+
+
+def test_calibration_is_saved_locally_and_put_to_gateway(gateway, monkeypatch):
+    monkeypatch.setenv("DATA_SOURCE", "demo")
+    monkeypatch.setenv("GATEWAY_TOKEN", TOKEN)
+    gateway.token = TOKEN
+    from fastapi.testclient import TestClient
+
+    from app.core import gateway_client
+    from app.main import app
+    with TestClient(app) as c:
+        cal = c.post("/packs/pack-01/calibrate").json()
+        assert cal["gateway"]["saved"] is True and cal["gateway"]["status"] == 200
+        assert gateway.calibrations["pack-01"]["cell_gain"] == cal["cell_gain"]
+        assert gateway.seen_headers[-1].get("Authorization") == f"Bearer {TOKEN}"
+
+        monkeypatch.setattr(gateway_client, "RETRIES", 1)
+        monkeypatch.setenv("GATEWAY_URL", "http://127.0.0.1:9")
+        down = c.post("/packs/pack-01/calibrate")
+        assert down.status_code == 200 and down.json()["gateway"]["saved"] is False   # Gateway 실패는 치명적이지 않다
+        latest = c.get("/packs/pack-01/calibration").json()
+        assert latest["gateway"]["saved"] is False and latest["cell_gain"] == cal["cell_gain"]
+
+        monkeypatch.setenv("GATEWAY_URL", "")
+        assert c.post("/packs/pack-01/calibrate").json()["gateway"]["reason"].startswith("GATEWAY_URL")
+
+
+def _deployment(i, gname, version, status, previous=None, device="pi-test"):
+    return {"deployment_id": f"dep-{i}", "device_id": device, "model_name": gname, "model_version": version,
+            "previous_version": previous, "status": status, "deployed_at": _iso(T0 + timedelta(minutes=i)),
+            "error_message": "test vector mismatch" if status != "success" else None,
+            "received_at": _iso(T0 + timedelta(minutes=i, seconds=1))}
+
+
+def test_edge_versions_come_from_gateway_ota_deployments(gateway, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from app.core import gateway_client
+    from app.main import app
+    gateway.deployments = [
+        _deployment(1, "residual", "residual-v4", "success"),
+        _deployment(2, "residual", "residual-v5", "success", "residual-v4"),
+        _deployment(3, "fault_classifier", "fault_classifier-v1", "success"),
+        _deployment(4, "fault_classifier", "fault_classifier-v3", "rolled_back", "fault_classifier-v1"),
+        _deployment(5, "load_classifier", "load_classifier-v2", "failed", "load_classifier-v1"),
+        _deployment(6, "residual", "residual-v5", "success", None, device="pi-other"),
+    ]
+    with TestClient(app) as c:
+        body = c.get("/edge/versions").json()
+        assert body["source"] == "gateway" and len(body["history"]) == 6
+        assert [h["deployment_id"] for h in body["history"]] == [f"dep-{i}" for i in range(1, 7)]   # 시간순
+        cur = {(r["device_id"], r["model"]): r["current_version"] for r in body["current"]}
+        assert cur == {("pi-test", "residual"): "v5", ("pi-test", "classifier"): "v1", ("pi-other", "residual"): "v5"}
+        rb = body["history"][3]
+        assert (rb["status"], rb["version"], rb["previous_version"], rb["gateway_version"]) == \
+            ("rolled_back", "v3", "v1", "fault_classifier-v3")
+        assert body["history"][4]["status"] == "failed" and body["history"][4]["detail"] == "test vector mismatch"
+
+        only = c.get("/edge/versions", params={"model": "classifier", "device_id": "pi-test"}).json()
+        assert {h["model_name"] for h in only["history"]} == {"fault_classifier"} and len(only["history"]) == 2
+
+        monkeypatch.setattr(gateway_client, "RETRIES", 1)
+        monkeypatch.setenv("GATEWAY_URL", "http://127.0.0.1:9")
+        assert c.post("/edge/versions", json={"pack_id": "pack-01", "model": "residual", "version": "v1",
+                                              "status": "applied", "ts": 1.0}).json()["deprecated"] is True
+        down = c.get("/edge/versions").json()
+        assert down["source"] == "local" and "gateway_error" in down and down["current"][0]["version"] == "v1"
+
+
+def _prediction(i, model, is_anomaly=True, match=None, event="detected"):
+    payload = {"event": event, "stage": "confirmed", "cell_id": 2}
+    if match is not None:
+        payload["match"] = match
+    return {"prediction_id": f"p{i}", "device_id": "pi-test", "run_id": SESSIONS[0],
+            "predicted_at": _iso(T0 + timedelta(seconds=i)), "model_name": model, "model_version": f"{model}-v1",
+            "is_anomaly": is_anomaly, "anomaly_score": 0.9, "predicted_fault_type": "LEAK",
+            "received_at": _iso(T0 + timedelta(seconds=i)), "payload": payload}
+
+
+def test_monitoring_false_alarm_rate_from_edge_predictions(gateway, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from app.core import monitoring
+    from app.main import app
+    gateway.predictions = [
+        _prediction(1, "residual", match="none"), _prediction(2, "residual", match="none"),
+        _prediction(3, "fault_classifier", match="injected"), _prediction(4, "residual", match="balance"),
+        _prediction(5, "residual"),                                   # match 없음 (예전 엣지) → unknown
+        _prediction(6, "residual", match="none", event="cleared"),    # 해제는 탐지가 아님
+        _prediction(7, "residual", is_anomaly=False, match="none"),
+    ]
+    with TestClient(app) as c:
+        body = c.get("/monitoring/residual", params={"start": _iso(RANGE[0]), "end": _iso(RANGE[1])}).json()
+    assert body["status"] == "no_production_model" and body["source"] == "gateway"
+    edge = body["edge_predictions"]
+    assert edge["devices"] == ["pi-test"] and edge["n_predictions"] == 7
+    assert (edge["detections"], edge["false_alarms"], edge["injected"], edge["balance"], edge["unknown"]) == (5, 2, 1, 1, 1)
+    assert edge["false_alarm_rate"] == 0.5                       # 2 / (5 - 1)
+    assert edge["normal_hours"] > 0 and edge["false_alarms_per_h"] == round(2 / edge["normal_hours"], 4)
+    assert edge["by_model"]["residual"]["false_alarms"] == 2 and edge["by_model"]["fault_classifier"]["injected"] == 1
+    assert monitoring.edge_alarm_stats([], None)["false_alarm_rate"] is None
+
+
+EDGE_PACKAGES = {"residual-v5.zip": ("residual", "v5", "residual-v5"),
+                 "classifier-v3.zip": ("classifier", "v3", "fault_classifier-v3"),
+                 "load_esr-v2.zip": ("load_esr", "v2", "load_classifier-v2")}
+
+
+def test_edge_model_packages_import_with_same_version_and_reach_gateway(gateway, monkeypatch, tmp_path):
+    """엣지에 깔린 모델(tests/fixtures/edge_models)을 같은 버전으로 들이고 승격하면 Gateway 버전 이름이 엣지와 같고,
+    Gateway에 올라간 패키지를 엣지 검증 코드가 받아들인다. scripts/import_edge_models.py 흐름 그대로."""
+    from pathlib import Path
+
+    from fastapi.testclient import TestClient
+
+    from app.edge_ref.ota_agent import OtaAgent
+    from app.main import app
+    from scripts import import_edge_models as script
+    monkeypatch.setenv("GATEWAY_TOKEN", TOKEN)
+    gateway.token = TOKEN
+    fixtures = Path(__file__).parent / "fixtures" / "edge_models"
+    with TestClient(app) as c:
+        def post(url, data=None, headers=None):
+            r = c.post(url.removeprefix("http://mlops"), content=data or b"", headers=headers or {})
+            return r.status_code, r.json()
+        monkeypatch.setattr(script, "_post", post)
+        for fname in EDGE_PACKAGES:
+            assert script.import_one("http://mlops", fixtures / fname, promote=True)
+        for fname, (name, version, gv) in EDGE_PACKAGES.items():
+            m = c.get(f"/models/{name}/{version}").json()
+            assert m["stage"] == "production" and m["gateway"]["synced"] is True, m
+            assert gateway.targets[gv.rsplit("-", 1)[0]] == gv
+            pkg = gateway.models[gv]["data"]
+            ok, detail, _ = OtaAgent(None, "pack-01", tmp_path / "edge", model_name=name).verify(
+                pkg, hashlib.sha256(pkg).hexdigest())
+            assert ok, (name, detail)
+            src = json.loads(zipfile.ZipFile(fixtures / fname).read("manifest.json"))
+            assert m["sha256"] == src["sha256"] and m["data_range"]["imported_from"]["version"] == version
+
+        again = c.post("/models/classifier/import", params={"keep_version": True},
+                       content=(fixtures / "classifier-v3.zip").read_bytes())
+        assert again.status_code == 201 and again.json()["stage"] == "production"   # 다시 실행해도 그대로
+        assert c.get("/models", params={"name": "classifier"}).json()["models"][-1]["version"] == "v3"
+
+        buf = io.BytesIO()                                  # 같은 버전인데 내용이 다른 패키지 → 409
+        with zipfile.ZipFile(fixtures / "residual-v5.zip") as src, zipfile.ZipFile(buf, "w") as z:
+            files = {n: src.read(n) for n in src.namelist()}
+            model = json.loads(files["model.json"])
+            model["changed_for_test"] = True
+            files["model.json"] = json.dumps(model).encode()
+            man = json.loads(files["manifest.json"])
+            man["files"]["model.json"] = man["sha256"] = hashlib.sha256(files["model.json"]).hexdigest()
+            files["manifest.json"] = json.dumps(man).encode()
+            for n, d in files.items():
+                z.writestr(n, d)
+        assert c.post("/models/residual/import", params={"keep_version": True}, content=buf.getvalue()).status_code == 409
+        new = c.post("/models/residual/import", content=buf.getvalue()).json()       # keep_version 없으면 새 번호
+        assert new["version"] == "v6" and new["data_range"]["imported_from"]["version"] == "v5"

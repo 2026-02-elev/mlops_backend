@@ -4,6 +4,8 @@ GATEWAY_URL이 있으면 결과를 Gateway의 POST /api/v1/ai/results(ai_result_
 응답의 "gateway" 칸에 저장 여부가 나온다. Gateway 저장이 실패해도 분석 응답은 그대로 돌려준다.
 Gateway가 결과 형식을 검사하므로(api-gateway schemas/ai_result_v1.schema.json) 그 검사를 통과하는 것만 보낸다
 (형식은 docs/AI_RESULTS.md).
+
+같은 분석을 PREDICT_INTERVAL_MIN마다 자동으로 하는 것은 app/core/server_ai.py (GET /scheduler의 server_ai).
 """
 from datetime import datetime, timezone
 
@@ -11,14 +13,14 @@ from fastapi import APIRouter, HTTPException
 
 from app import config
 from app.core import data_client, gateway_client, registry, store
+from app.core.server_ai import anomaly_payloads, degradation_payload, strongest  # noqa: F401  (테스트·하위호환)
+from app.core.server_ai import session_of as _session
 from app.pipelines import anomaly as anomaly_pipeline
 from app.pipelines import degradation as degradation_pipeline
 from app.pipelines import rul as rul_pipeline
 from app.schemas import CellQuery, PackQuery, RulRequest
 
 router = APIRouter(prefix="/predict", tags=["서버 AI"])
-MAX_POINTS = 200          # Gateway에 함께 보낼 ④ 추이 점 개수 (최근 것부터)
-MAX_SEGMENTS = 100        # Gateway에 함께 보낼 ⑥ 의심 구간 개수
 
 
 def _now():
@@ -49,12 +51,6 @@ _DATA_ERRORS = {404: {"description": "기간·장비에 해당하는 데이터�
                 502: {"description": "DATA_SOURCE=gateway인데 Gateway에서 데이터를 받지 못함"}}
 
 
-def _session(runs: list[dict]) -> str | None:
-    """분석한 데이터가 실험 세션 하나에서 왔으면 그 run_id (Gateway의 run_id)."""
-    ids = {(r.get("params") or {}).get("session_id") for r in runs}
-    return ids.pop() if len(ids) == 1 and None not in ids else None
-
-
 @router.post("/degradation", responses=_DATA_ERRORS)
 def degradation(req: CellQuery):
     """④ 열화 추세: 충전·방전 구간별 정전용량·내부저항 추정. 팩 전류가 없으면 팩 평균 대비 상대값."""
@@ -69,14 +65,6 @@ def degradation(req: CellQuery):
     return record
 
 
-def degradation_payload(record: dict) -> dict | None:
-    """④ 결과에서 Gateway에 보낼 부분. 측정 시각이나 전환 순간 전압 점프(esr_jump_mv)가 없는 점은 Gateway가 받지 않아서 뺀다.
-    latest와 n_points도 보낸 점 기준이다. 보낼 점이 없으면 None."""
-    points = [p for p in record["points"] if p["esr_jump_mv"] is not None and p["start_at"] and p["end_at"]]
-    if not points:
-        return None
-    summary = {k: v for k, v in record.items() if k not in ("points", "latest", "gateway")}
-    return {**summary, "latest": points[-1], "n_points": len(points), "points": points[-MAX_POINTS:]}
 
 
 @router.post("/rul", responses={409: {"description": "운영 중인 ⑤ 모델이 없음"}})
@@ -123,29 +111,3 @@ def anomaly(req: PackQuery):
         record["gateway"]["reason"] = "Gateway run_id가 있는 데이터가 없음 (⑥ 결과는 실험마다 따로 저장함)"
     return record
 
-
-def anomaly_payloads(runs: list[dict], segments: list[dict], threshold: float,
-                     pack_id: str) -> tuple[list[tuple[str, dict]], int]:
-    """⑥ 결과를 Gateway 실험(run)마다 나눈다. Gateway는 ⑥ 결과에 run_id를 요구하기 때문이다.
-    ([(Gateway run_id, 보낼 결과)], Gateway run_id가 없어 못 보내는 MLOps 구간 수). 측정 시각이 없는 의심 구간은 뺀다."""
-    session_of = {r["run_id"]: (r.get("params") or {}).get("session_id") for r in runs}
-    groups, skipped = {}, 0
-    for r in runs:
-        s = session_of[r["run_id"]]
-        if s is None:
-            skipped += 1
-            continue
-        groups.setdefault(s, {"runs": 0, "segments": []})["runs"] += 1
-    for seg in segments:
-        s = session_of.get(seg["run_id"])
-        if s is not None and seg["start_at"] and seg["end_at"]:
-            groups[s]["segments"].append(seg)
-    return [(s, {"pack_id": pack_id, "threshold": threshold, "runs": g["runs"], "n_segments": len(g["segments"]),
-                 "truncated": len(g["segments"]) > MAX_SEGMENTS, "segments": strongest(g["segments"], MAX_SEGMENTS)})
-            for s, g in groups.items()], skipped
-
-
-def strongest(segments: list[dict], n: int) -> list[dict]:
-    """최대 오차가 큰 n개를 원래(시간) 순서대로. 앞에서부터 자르면 뒤쪽의 강한 구간이 빠진다."""
-    keep = sorted(sorted(range(len(segments)), key=lambda k: -segments[k]["max_error"])[:n])
-    return [segments[k] for k in keep]

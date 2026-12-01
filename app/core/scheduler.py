@@ -6,12 +6,14 @@
   3. 운영 모델을 만든 뒤 라벨 정정이 FEEDBACK_RETRAIN_THRESHOLD건 이상 쌓임
 
 RETRAIN_INTERVAL_MIN=0이면 자동 실행은 꺼지고, POST /scheduler/tick으로 한 번씩 직접 돌릴 수 있다.
+DATA_SOURCE=gateway에서는 최근 RETRAIN_WINDOW_HOURS(기본 24시간)만 읽어 학습한다 (메모리 보호. 큰 학습은 GPU PC에서 하고
+모델 가져오기로 올린다). 서버 AI 주기 실행(server_ai)과 같은 잠금을 써서 둘이 동시에 메모리를 쓰지 않는다.
 """
 import threading
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
-from app.config import feedback_retrain_threshold, retrain_interval_min
-from app.core import jobs, monitoring, registry, store
+from app.config import data_source, feedback_retrain_threshold, retrain_interval_min, retrain_window_hours
+from app.core import jobs, monitoring, registry, server_ai, store
 
 DEFAULT_PACK = "pack-01"
 _state = {"running": False, "last_tick": None, "last_decision": None, "last_job": None, "last_error": None}
@@ -46,8 +48,12 @@ def tick(pack_id: str = DEFAULT_PACK) -> dict:
     job = None
     if decision["retrain"]:
         params = {"pack_id": pack_id, "auto_promote": True, "trigger": "scheduler"}
+        if data_source() == "gateway":
+            end = datetime.now(timezone.utc)
+            params.update(start=end - timedelta(hours=retrain_window_hours()), end=end)
         job = jobs.create("residual", params)
-        jobs.run(job["job_id"], "residual", params)
+        with server_ai.HEAVY:
+            jobs.run(job["job_id"], "residual", params)
         job = jobs.get(job["job_id"])
     _state.update(last_tick=_now(), last_decision=decision, last_job=job["job_id"] if job else None)
     store.append("scheduler", {"ts": _state["last_tick"], "pack_id": pack_id, **decision,
@@ -79,4 +85,6 @@ def stop():
 
 
 def status() -> dict:
-    return {**_state, "interval_min": retrain_interval_min(), "feedback_threshold": feedback_retrain_threshold()}
+    return {**_state, "interval_min": retrain_interval_min(), "feedback_threshold": feedback_retrain_threshold(),
+            "data_source": data_source(),
+            "window_hours": retrain_window_hours() if data_source() == "gateway" else None}

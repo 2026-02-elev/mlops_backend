@@ -7,7 +7,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 
 from app.config import VERSION
-from app.core import jobs, scheduler
+from app.core import jobs, scheduler, server_ai
 from app.routers import edge, feedback, health, models, ops, packs, predict, train
 
 
@@ -15,8 +15,10 @@ from app.routers import edge, feedback, health, models, ops, packs, predict, tra
 async def lifespan(_app: FastAPI):
     jobs.mark_interrupted()   # 지난번에 끝나지 못한 학습 작업 정리
     scheduler.start()         # RETRAIN_INTERVAL_MIN > 0일 때만 자동 재학습 시작
+    server_ai.start()         # PREDICT_INTERVAL_MIN > 0일 때만 서버 AI(④⑤⑥) 주기 실행 시작
     yield
     scheduler.stop()
+    server_ai.stop()
 
 
 app = FastAPI(

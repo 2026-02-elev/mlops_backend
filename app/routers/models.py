@@ -2,7 +2,7 @@ import hashlib
 import io
 import zipfile
 
-from fastapi import APIRouter, HTTPException, Request, Response
+from fastapi import APIRouter, HTTPException, Query, Request, Response
 
 from app.core import deploy, gate, packaging, registry
 from app.schemas import GateDecision, Manifest, ModelList, ModelName
@@ -21,14 +21,19 @@ def list_models(name: str | None = None):
 
 
 @router.post("/{name}/import", response_model=Manifest, status_code=201,
-             responses={400: {"description": "패키지가 깨졌거나 체크섬이 맞지 않음"}},
+             responses={400: {"description": "패키지가 깨졌거나 체크섬이 맞지 않음"},
+                        409: {"description": "keep_version=true인데 같은 버전이 이미 있고 내용이 다름"}},
              openapi_extra={"requestBody": {"required": True,
                                             "content": {"application/zip": {"schema": {"type": "string",
                                                                                        "format": "binary"}}}}})
-async def import_model(name: ModelName, request: Request, promote: bool = False):
+async def import_model(name: ModelName, request: Request,
+                       promote: bool = Query(False, description="게이트를 통과하면 바로 운영으로 올림"),
+                       keep_version: bool = Query(False, description="새 번호 대신 패키지의 버전(v5 등)을 그대로 씀. "
+                                                                     "같은 버전·같은 내용이 이미 있으면 그대로 돌려줌")):
     """다른 곳(GPU PC)에서 학습한 모델 패키지(zip)를 새 버전으로 들인다. 형식은 OTA 패키지와 같다.
     헤더 X-Package-SHA256이 있으면 전송 중 손상을 확인한다. 게이트를 다시 거치고,
-    promote=true이면 통과했을 때 운영으로 올린다. 게이트에서 탈락해도 draft로는 등록된다."""
+    promote=true이면 통과했을 때 운영으로 올린다. 게이트에서 탈락해도 draft로는 등록된다.
+    엣지에 이미 깔린 모델을 같은 버전으로 들일 때는 keep_version=true (scripts/import_edge_models.py)."""
     data = await request.body()
     expected = request.headers.get("x-package-sha256")
     if expected and hashlib.sha256(data).hexdigest() != expected:
@@ -36,9 +41,13 @@ async def import_model(name: ModelName, request: Request, promote: bool = False)
     try:
         with zipfile.ZipFile(io.BytesIO(data)) as z:
             files = {n: z.read(n) for n in z.namelist()}
-        manifest = registry.import_package(name, files)
+        manifest = registry.import_package(name, files, keep_version=keep_version)
+    except registry.VersionConflict as e:
+        raise HTTPException(409, str(e))
     except (zipfile.BadZipFile, ValueError, KeyError) as e:
         raise HTTPException(400, f"패키지를 들일 수 없음: {e}")
+    if keep_version and manifest.get("gate") is not None:
+        return manifest                 # 예전에 같은 내용으로 들인 버전 (게이트·단계는 그대로 둔다)
     decision = gate.evaluate(name, manifest["version"])
     if promote and decision["passed"]:
         return deploy.promote(name, manifest["version"])
@@ -73,7 +82,8 @@ def evaluate(name: str, version: str):
 
 @router.post("/{name}/{version}/promote", response_model=Manifest,
              responses={409: {"description": "게이트 탈락. force=true로 강제 승격할 수 있다"}})
-def promote(name: str, version: str, force: bool = False):
+def promote(name: str, version: str,
+            force: bool = Query(False, description="게이트에서 탈락해도 올림 (이유는 manifest gate.forced에 남음)")):
     """게이트를 통과하면 운영(production)으로 올린다. OTA로 엣지에 내려갈 대상이 된다."""
     if registry.get(name, version) is None:
         raise _not_found(name, version)

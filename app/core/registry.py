@@ -9,6 +9,7 @@
 """
 import hashlib
 import json
+import re
 from datetime import datetime, timezone
 
 from app.config import model_dir
@@ -47,10 +48,19 @@ def register(name: str, model: dict, metrics: dict | None = None, input_spec: di
     return _store(name, files, metrics, input_spec, data_range)
 
 
-def import_package(name: str, files: dict[str, bytes]) -> dict:
+class VersionConflict(ValueError):
+    """keep_version으로 들이려는 버전이 이미 있고 내용(model.json 체크섬)이 다름."""
+
+
+def import_package(name: str, files: dict[str, bytes], keep_version: bool = False) -> dict:
     """다른 곳(GPU PC 등)에서 학습해 등록한 모델 패키지를 이 저장소에 새 버전으로 들인다.
     패키지 형식은 OTA 패키지와 같다 (packaging.build). 파일별 체크섬이 맞지 않으면 ValueError.
-    원래 저장소의 버전·만든 시각은 data_range["imported_from"]에 남긴다. 단계는 draft, 게이트는 다시 거친다."""
+    원래 저장소의 버전·만든 시각은 data_range["imported_from"]에 남긴다. 단계는 draft, 게이트는 다시 거친다.
+
+    keep_version=True이면 새 번호를 붙이지 않고 패키지의 버전(v5 등)을 그대로 쓴다. 엣지에 이미 깔린 모델을
+    같은 버전으로 저장소에 들일 때 쓴다 (Gateway 버전 이름이 엣지와 같아지도록).
+    같은 버전이 이미 있으면 model.json 체크섬이 같을 때 그 버전을 그대로 돌려주고(다시 실행해도 안전),
+    다르면 VersionConflict."""
     if "manifest.json" not in files or "model.json" not in files:
         raise ValueError("manifest.json과 model.json이 있어야 함")
     src = json.loads(files["manifest.json"])
@@ -61,16 +71,27 @@ def import_package(name: str, files: dict[str, bytes]) -> dict:
         if fname not in files or _sha(files[fname]) != sha:
             raise ValueError(f"{fname} 체크섬 불일치 또는 파일 없음")
     payload = {fname: files[fname] for fname in expected}
+    version = None
+    if keep_version:
+        version = src.get("version")
+        if not isinstance(version, str) or not re.fullmatch(r"v[1-9][0-9]*", version):
+            raise ValueError(f"패키지 버전 {version!r}을 그대로 쓸 수 없음 (v1, v2 ... 형식이어야 함)")
+        existing = get(name, version)
+        if existing is not None:
+            if existing.get("sha256") == _sha(payload["model.json"]):
+                return existing
+            raise VersionConflict(f"{name} {version}이 이미 있고 내용이 다름")
     data_range = dict(src.get("data_range") or {})
     data_range["imported_from"] = {"version": src.get("version"), "created_at": src.get("created_at"),
                                    "sha256": src.get("sha256")}
-    return _store(name, payload, src.get("metrics"), src.get("input_spec"), data_range)
+    return _store(name, payload, src.get("metrics"), src.get("input_spec"), data_range, version)
 
 
-def _store(name, files: dict[str, bytes], metrics, input_spec, data_range) -> dict:
-    base = model_dir() / name
-    existing = [int(p.name[1:]) for p in base.glob("v*") if p.name[1:].isdigit()]
-    version = f"v{max(existing, default=0) + 1}"
+def _store(name, files: dict[str, bytes], metrics, input_spec, data_range, version: str | None = None) -> dict:
+    if version is None:
+        base = model_dir() / name
+        existing = [int(p.name[1:]) for p in base.glob("v*") if p.name[1:].isdigit()]
+        version = f"v{max(existing, default=0) + 1}"
     folder = _folder(name, version)
     folder.mkdir(parents=True)
     for fname, data in files.items():

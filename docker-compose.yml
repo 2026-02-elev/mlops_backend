@@ -6,9 +6,15 @@ services:
     ports:
       - "8000:8000"   # 지금은 직접 테스트하려고 열어둔다. API Gateway가 붙으면 닫는다
     environment:
-      DATA_SOURCE: demo                # 시계열 DB가 연결되면 바꾼다
-      GATEWAY_URL: ""                  # API Gateway 주소 [미정]
+      DATA_SOURCE: ${DATA_SOURCE:-gateway} # 학습·분석 데이터 = Gateway export. 테스트·개발은 demo / files
+      GATEWAY_URL: ${GATEWAY_URL:-}    # 예: http://gateway:3000 (비어 있으면 Gateway 호출은 하지 않고 상태에 이유를 남김)
+      GATEWAY_TOKEN: ${GATEWAY_TOKEN:-} # Gateway의 MLOPS_API_TOKEN과 같은 값. .env나 서버 비밀 파일로 넣는다
+      DEVICE_ID: ""                    # 데이터에 장비 ID가 없을 때 결과를 저장할 장비 (예: cellguard-pi-01)
+      PREDICT_INTERVAL_MIN: ${PREDICT_INTERVAL_MIN:-60} # 서버 AI(④ 열화 → ⑤ 수명, ⑥ 이상) 주기 실행(분). 0이면 끔
+      PREDICT_WINDOW_HOURS: "2"        # 서버 AI가 한 번에 읽는 최근 기간(시간)
+      GATEWAY_MAX_SAMPLES: "30000"     # 한 번에 받는 텔레메트리 최대 행 수 (400MB 메모리 보호)
       RETRAIN_INTERVAL_MIN: "0"        # 자동 재학습 확인 주기(분). 0이면 끔
+      RETRAIN_WINDOW_HOURS: "24"       # 자동 재학습이 읽는 최근 기간(시간, gateway일 때)
       FEEDBACK_RETRAIN_THRESHOLD: "20" # 라벨 정정이 이만큼 쌓이면 재학습
     volumes:
       - mlops_models:/srv/models   # 모델 저장소. 컨테이너를 지워도 남는다

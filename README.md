@@ -120,15 +120,17 @@ app/
 │   ├── gate.py           배포 판단 게이트 (운영 버전보다 나을 때만 승격)
 │   ├── packaging.py      OTA 패키지 zip
 │   ├── jobs.py           학습 작업 실행과 기록
-│   ├── monitoring.py     잔차 드리프트, 이상 판정률
+│   ├── monitoring.py     잔차 드리프트, 이상 판정률, 엣지 판정 오경보율
 │   ├── scheduler.py      자동 재학습 (확인 → 학습 → 게이트 → 승격)
+│   ├── server_ai.py      서버 AI 주기 실행 (④ 열화 → ⑤ 잔여 수명, ⑥ 의심 구간 → Gateway 저장)
 │   ├── store.py          임시 저장소 (DB 대신 파일)
 │   ├── telemetry.py      텔레메트리 표준 형식 (normalized_sample_v1 → run). 모든 모델이 이것만 읽는다
 │   ├── measured.py       실측 번들(수집기 export) → cycle 단위 run, 명령한 주입 라벨, 부하 측정 쌍
 │   ├── fault_dataset.py  실측 복합 고장 데이터셋 → 에피소드 run, 셀별 multi-hot 라벨, 균형 방전 제외, 부하 측정 쌍
 │   ├── edge_replay.py    엣지 v3 판정 규칙으로 재생·에피소드 채점, 멀티레이블 ③ 임계값 고르기
 │   ├── data_client.py    학습 데이터 가져오기 (demo / 합성·수집기 파일 / Gateway export)
-│   ├── gateway_client.py API Gateway와 주고받기 (export 나눠 받기, AI 결과 저장, 엣지 모델 등록·배포 버전 지정)
+│   ├── gateway_client.py API Gateway와 주고받기 (export 나눠 받기, AI 결과 저장, 엣지 모델 등록·배포 버전 지정,
+│   │                     보정값 저장, OTA 적용 이력·엣지 판정 읽기)
 │   ├── deploy.py         운영 승격 (저장소 승격 + 엣지 모델이면 Gateway OTA 등록)
 │   └── demo_data.py      테스트·시연용 작은 가짜 데이터
 ├── pipelines/
@@ -152,6 +154,7 @@ scripts/
 ├── train_all.py          ②③⑥ 학습 + ④ 평가 + 보고서 (GPU PC 오프라인용, 합성·실측 번들 모두)
 ├── train_faults.py       실측 복합 고장 데이터셋으로 ②③·부하 판정 학습 + 엣지 판정 재생 비교 (GPU PC용)
 ├── upload_models.py      GPU PC에서 학습한 모델을 서버 저장소로 올리기
+├── import_edge_models.py 엣지에 깔린 모델 패키지를 같은 버전으로 들이고 승격 (최초 1회, 호스트에서)
 ├── check_deploy.py       서버에 올린 모델의 테스트 벡터 재현 확인
 ├── ren_to_cycles.py      Ren 원본(xls) → ⑤ 입력 cycles.csv (학습 PC용, xlrd 필요)
 └── train_rul.py          ⑤ 학습·교차검증·기준선 비교 + 보고서 (학습 PC용)
@@ -176,8 +179,8 @@ tests/
 | 운영 승격 | `POST /models/{name}/{version}/promote` | 동작. 게이트 탈락이면 409, `?force=true`로 강제 가능(기록됨). 엣지 모델(②③·부하 판정)은 Gateway에도 등록하고 배포 버전으로 지정 |
 | Gateway OTA 다시 올리기 | `POST /models/{name}/{version}/gateway-sync` | 동작. 승격 때 Gateway가 꺼져 있었으면 운영 버전을 다시 등록·지정. 운영 버전이 아니면 409 |
 | OTA 패키지 | `GET /models/{name}/{version}/package` | 동작. 파일별 체크섬 + 테스트 벡터 포함 |
-| 모델 가져오기 | `POST /models/{name}/import` | 동작. GPU PC에서 학습한 패키지를 체크섬 확인 후 새 버전으로 등록 (`scripts/upload_models.py`) |
-| 팩 보정 | `POST /packs/{pack_id}/calibrate`, `GET /packs/{pack_id}/calibration` | 동작. 리그마다 셀 정전용량 비율을 구해 ② 보정 모델에 넣음 (`docs/AI_MODELS.md`) |
+| 모델 가져오기 | `POST /models/{name}/import` | 동작. GPU PC에서 학습한 패키지를 체크섬 확인 후 새 버전으로 등록 (`scripts/upload_models.py`). `?keep_version=true`면 패키지 버전 그대로 (엣지 모델 시딩, 아래) |
+| 팩 보정 | `POST /packs/{pack_id}/calibrate`, `GET /packs/{pack_id}/calibration` | 동작. 리그마다 셀 정전용량 비율을 구해 ② 보정 모델에 넣음 (`docs/AI_MODELS.md`). MLOps에 저장한 뒤 Gateway `PUT /api/v1/packs/{pack_id}/calibration`에도 저장 (실패해도 보정은 유지, 결과는 `gateway` 칸) |
 | ② 학습 | `POST /train/residual` | 동작. 고장 탐지율·오경보·① TRIP 비교까지 평가 |
 | ③ 학습 | `POST /train/classifier` | 동작 (PyTorch). 기본은 기존 softmax. 선택 필드 `classifier_head=multilabel`은 복합 장애 출력용. 실측 복합 고장 데이터셋으로는 `scripts/train_faults.py`에서 학습·평가. OTA 테스트 벡터는 확률만 비교 |
 | ⑥ 학습 | `POST /train/anomaly` | 동작 (PyTorch, 서버 전용) |
@@ -192,9 +195,10 @@ tests/
 | Gateway 결과 저장 | ④⑤⑥ 응답 후 Gateway `POST /api/v1/ai/results` (`ai_result_v1`) | 동작. 실제 Gateway DB의 `ai_results`에 저장되는 것 확인. `GATEWAY_URL`이 있을 때만, 응답의 `gateway` 칸에 저장 여부 |
 | Gateway 엣지 모델 배포 | 승격 때 `POST /api/v1/models` + `PUT /api/v1/ota/targets/{종류}` | 동작. 실제 Gateway(develop)로 등록·배포 지정·다운로드 체크섬·롤백 확인. Gateway 이름 residual / fault_classifier / load_classifier, 버전 `{종류}-{MLOps 버전}`, 파일은 OTA 패키지 zip. 결과는 manifest의 `gateway` 칸 |
 | 라벨 정정 | `POST`, `GET /feedback` | 동작 (임시 파일 저장소) |
-| 엣지 버전 보고 | `POST`, `GET /edge/versions` | 동작 (임시 파일 저장소) |
-| 모니터링 | `GET /monitoring/residual` | 동작 |
-| 자동 재학습 | `GET /scheduler`, `POST /scheduler/tick` | 동작. 주기 실행은 `RETRAIN_INTERVAL_MIN`으로 켬 |
+| 엣지 배포 이력 | `GET /edge/versions` | 동작. Gateway `GET /api/v1/ota/deployments`(엣지 보고)를 MLOps 이름으로 바꿔 장비·모델별 지금 버전과 이력. Gateway에 못 닿으면 로컬 기록(`source=local`). `POST /edge/versions`는 예전 에이전트 호환용(사용 중단 예정, 로컬 저장) |
+| 모니터링 | `GET /monitoring/residual` | 동작. ② 잔차 드리프트 + `DATA_SOURCE=gateway`면 Gateway 엣지 판정(`ai-predictions`)의 오경보율 (`match=none`인 탐지 = 오경보) |
+| 자동 재학습 | `GET /scheduler`, `POST /scheduler/tick` | 동작. 주기 실행은 `RETRAIN_INTERVAL_MIN`으로 켬. gateway일 때 최근 `RETRAIN_WINDOW_HOURS`만 읽음 |
+| 서버 AI 주기 실행 | `PREDICT_INTERVAL_MIN`(기본 60분), `POST /scheduler/predict`(지금 한 번), 상태는 `GET /scheduler`의 `server_ai` | 동작. 최근 `PREDICT_WINDOW_HOURS`의 ④ 열화 → ⑤ 잔여 수명, ⑥ 의심 구간을 계산해 Gateway `ai_results`에 저장. 같은 결과는 다시 안 보냄. ⑤는 ④ 절대값(INA219 전류 필요) 이력이 13개 이상일 때만 |
 
 ## 핵심 흐름
 
@@ -218,15 +222,56 @@ tests/
 2. 파일별 체크섬을 `manifest["files"]`와 비교한다
 3. `test_vectors.json`의 입력을 자기 추론 코드(②③, 부하 측정 판정)에 넣어 기대 출력과 비교한다 (학습-서빙 불일치)
 
-셋 다 통과할 때만 적용하고, 지금 버전은 `previous`로 보관한다. 결과는 `POST /edge/versions`로 보고한다.
-보고 상태: `applied`(적용) / `failed`(검증 실패, 지금 버전 유지) / `rolled_back`(되돌림, version은 되돌린 뒤 버전).
+셋 다 통과할 때만 적용하고, 지금 버전은 `previous`로 보관한다.
 
-전달 방식이 미정이라 에이전트는 pull 방식(엣지가 주기적으로 확인)으로 만들었다. push로 정해지면 알림을 받을 때 `check_and_apply()`를 부르면 된다.
+전달은 Gateway OTA (pull)다. 운영 승격 때 MLOps가 패키지를 Gateway `POST /api/v1/models`로 등록하고
+`PUT /api/v1/ota/targets/{종류}`로 배포 버전을 지정한다. 엣지는 `GET /api/v1/ota/targets/{종류}`로 확인해 내려받고,
+받은 파일의 SHA-256을 `sha256_hex`와 비교한 뒤 위 1~3을 한다. 결과는 Gateway `POST /api/v1/ota/deployments`로 보고하고
+(`success` / `failed` / `rolled_back`), MLOps `GET /edge/versions`가 그 이력을 읽는다.
+`app/edge_ref/ota_agent.py`는 MLOps에서 직접 받는 예전 기준 구현이라 `POST /edge/versions`(로컬 저장)로 보고한다.
+
+### 엣지에 깔린 모델을 저장소에 들이기 (최초 1회)
+
+Pi에서 지금 쓰는 모델(② residual v5, ③ classifier v3, 부하 판정 load_esr v2)은 `tests/fixtures/edge_models/`에 있다
+(data-collector `edge/tests/fixtures`와 같은 파일). 같은 버전으로 들이고 운영으로 올리면 Gateway 버전이
+`residual-v5`, `fault_classifier-v3`, `load_classifier-v2`가 되어 엣지 버전과 맞는다.
+
+```
+python scripts/import_edge_models.py --server http://localhost:8000
+```
+
+스크립트는 표준 라이브러리만 쓰고 호스트에서 실행한다 (이미지에는 `app/`만 들어간다). 하는 일은 패키지마다 아래 두 요청이다.
+
+```
+curl -X POST "localhost:8000/models/residual/import?keep_version=true" -H "Content-Type: application/zip" \
+     -H "X-Package-SHA256: $(sha256sum tests/fixtures/edge_models/residual-v5.zip | cut -d' ' -f1)" \
+     --data-binary @tests/fixtures/edge_models/residual-v5.zip
+curl -X POST "localhost:8000/models/residual/v5/promote?force=true"
+# classifier-v3.zip → /models/classifier/..., /models/classifier/v3/promote?force=true
+# load_esr-v2.zip   → /models/load_esr/...,   /models/load_esr/v2/promote?force=true
+```
+
+③ v3는 게이트 지표 이름이 예전과 달라(`val_macro_f1` 없음) 게이트를 통과하지 못하므로 `force=true`로 올린다 (기록은 `gate.forced`).
+같은 버전·같은 내용이 이미 있으면 그대로 돌려주므로 다시 실행해도 된다. 내용이 다르면 409.
 
 ### 모니터링과 자동 재학습
 
 운영 중인 ② 모델로 최근 데이터를 다시 계산해서, 잔차가 학습 때보다 1.5배 넘게 커지면 드리프트로 본다.
+`DATA_SOURCE=gateway`면 Gateway 엣지 판정(`GET /api/v1/devices/{id}/ai-predictions`)으로 실제 오경보율도 낸다:
+탐지(`is_anomaly`이고 `event`가 `cleared`가 아님) 중 `match`가 `none`이면 오경보, `injected`는 맞는 탐지, `balance`는 균형 방전 중이라 따로 센다.
+`false_alarm_rate` = 오경보 / match가 있는 탐지, `false_alarms_per_h` = 오경보 / 정상 운전 시간. 모델별(`by_model`)로도 낸다.
 자동 재학습은 다음 중 하나면 실행된다: 운영 모델 없음 / 드리프트 / 라벨 정정이 기준 건수 이상 누적.
+
+### 서버 AI 주기 실행 (④⑤⑥)
+
+`PREDICT_INTERVAL_MIN`(기본 60분, 0이면 끔)마다 최근 `PREDICT_WINDOW_HOURS`(기본 2시간)의 Gateway 데이터를 받아
+장비·팩별로 ④ 열화 추세 → ⑤ 잔여 수명, ⑥ 의심 구간을 계산해 Gateway `POST /api/v1/ai/results`에 저장한다 (`core/server_ai.py`).
+
+- 지난번에 보낸 것과 같은 결과는 다시 보내지 않는다 (`{DATA_DIR}/server_ai_sent.json`)
+- ⑤ 입력은 ④가 낸 절대 정전용량·내부저항 이력이다 (`{DATA_DIR}/degradation_history.jsonl`). INA219 전류가 없으면 ④는 셀 간 상대값만 내므로 ⑤는 이유를 남기고 건너뛴다
+- ⑥은 Gateway run마다 따로 저장한다. 기간이 겹치면 한 run에 결과가 여러 개 생길 수 있다 (대시보드는 최신 것을 쓴다)
+- 메모리(400MB) 보호: 한 번에 받는 텔레메트리는 `GATEWAY_MAX_SAMPLES`행까지, 학습 작업이나 자동 재학습이 돌고 있으면 그 주기는 건너뛴다
+- Gateway에 못 닿거나 401/503이면 예외를 내지 않고 `GET /scheduler`의 `server_ai.last_error`에 남기고 다음 주기에 다시 한다
 
 ### ⑤ 잔여 수명
 
@@ -237,7 +282,8 @@ Ren SCs 데이터를 사이클별 표로 바꾼 `{DATA_DIR}/ren/cycles.csv`(열:
 ## 실행
 
 ```
-docker compose up -d                 # 개발 모드 (코드 고치면 바로 반영)
+docker compose up -d                 # 개발 모드 (코드 고치면 바로 반영). 기본 DATA_SOURCE=gateway
+DATA_SOURCE=demo PREDICT_INTERVAL_MIN=0 docker compose up -d   # Gateway 없이 가짜 데이터로
 docker compose logs -f               # 로그
 docker compose down                  # 컨테이너 삭제. 볼륨은 남는다
 ```
@@ -256,6 +302,7 @@ docker compose exec mlops python -m pytest -q -p no:cacheprovider tests
 ## 배포 시연
 
 ```
+DATA_SOURCE=demo docker compose up -d
 docker compose exec mlops python -m scripts.demo_ota
 ```
 
@@ -271,6 +318,8 @@ docker compose exec mlops python -m scripts.export_api
 `docs/API.md`(팀 공유용 표)와 `docs/openapi.json`(Gateway 담당이 도구로 불러올 수 있는 명세)을 만든다.
 
 ## 직접 해보기
+
+아래 예시는 Gateway 없이 `DATA_SOURCE=demo`로 띄웠을 때 바로 된다. `gateway`면 Gateway에 데이터가 있어야 한다.
 
 ```
 curl -X POST localhost:8000/train/residual -H "Content-Type: application/json" -d '{"auto_promote": true}'
@@ -292,24 +341,28 @@ curl -X POST localhost:8000/train/rul -H "Content-Type: application/json" -d '{"
 | --- | --- | --- |
 | `MODEL_DIR` | `/srv/models` | 모델 저장소 (볼륨 `mlops_models`) |
 | `DATA_DIR` | `/srv/data` | 작업 기록, 피드백, 엣지 보고, Ren 데이터 (볼륨 `mlops_data`) |
-| `DATA_SOURCE` | `demo` | 학습·추정 데이터 출처. `demo`(작은 가짜) / `files`(합성 생성기·수집기 파일) / `gateway`(Gateway `/api/v1/datasets/export`) |
+| `DATA_SOURCE` | `gateway` | 학습·추정 데이터 출처. `gateway`(Gateway `/api/v1/datasets/export`) / `files`(합성 생성기·수집기 파일) / `demo`(작은 가짜, 테스트·개발용) |
 | `TELEMETRY_DIR` | `{DATA_DIR}/telemetry` | `DATA_SOURCE=files`일 때 읽을 normalized_sample_v1 데이터 위치 |
 | `GATEWAY_URL` | (빈 값) | API Gateway 루트 주소 (같은 Docker 네트워크면 `http://gateway:3000`). 있으면 서버 AI 결과 저장, 엣지 모델 승격 때 Gateway OTA 등록 |
-| `GATEWAY_TOKEN`, `GATEWAY_TOKEN_HEADER` | (빈 값), `Authorization` | Gateway의 `MLOPS_API_TOKEN` 값. `Authorization: Bearer <토큰>`으로 보냄 |
+| `GATEWAY_TOKEN`, `GATEWAY_TOKEN_HEADER` | (빈 값), `Authorization` | Gateway의 `MLOPS_API_TOKEN`과 같은 값. `Authorization: Bearer <토큰>`으로 보냄. 틀리면 401이 상태·응답에 그대로 남음. 값은 `.env`나 서버 비밀 파일로만 넣는다 |
 | `GATEWAY_PAGE_LIMIT` | `10000` | export를 한 번에 받을 행 수 |
 | `GATEWAY_LOOKBACK_DAYS` | `30` | 기간을 안 주면 지금부터 며칠 전까지 읽을지 |
+| `GATEWAY_MAX_SAMPLES` | `30000` | 한 번에 받는 텔레메트리 최대 행 수 (약 110MB). 넘으면 오래된 쪽부터 여기까지만 쓰고 `truncated`. 0이면 제한 없음 |
 | `DEVICE_ID` | (빈 값) | 서버 AI 결과를 저장할 기본 장비 ID (요청과 데이터에 장비 ID가 없을 때) |
+| `PREDICT_INTERVAL_MIN` | `60` | 서버 AI(④→⑤, ⑥) 주기 실행(분). 0이면 끔 |
+| `PREDICT_WINDOW_HOURS` | `2` | 서버 AI가 한 번에 읽는 최근 기간(시간) |
+| `PREDICT_START_DELAY_S` | `120` | 컨테이너 시작 뒤 첫 서버 AI 실행까지 기다릴 시간(초) |
+| `MONITOR_WINDOW_HOURS` | `3` | `GET /monitoring/residual`을 기간 없이 부를 때 읽을 최근 기간(시간, gateway일 때) |
 | `RETRAIN_INTERVAL_MIN` | `0` | 자동 재학습 확인 주기(분). 0이면 끔 |
+| `RETRAIN_WINDOW_HOURS` | `24` | 자동 재학습이 읽는 최근 기간(시간, gateway일 때) |
 | `FEEDBACK_RETRAIN_THRESHOLD` | `20` | 라벨 정정이 이만큼 쌓이면 재학습 |
 
 ## 임시로 해둔 것 (팀 결정 후 바꿀 곳)
 
 | 지금 | 나중에 | 바꿀 파일 |
 | --- | --- | --- |
-| 서버 기본 데이터는 `DATA_SOURCE=demo` (Gateway 연결 코드는 있음: `gateway`) | 운영 서버에서 `DATA_SOURCE=gateway`, `GATEWAY_URL` 설정 | `docker-compose.yml`, 서버 compose |
-| 피드백·엣지 보고·작업 기록을 파일에 저장 | DB | `core/store.py`, `core/jobs.py` |
+| 피드백·작업 기록·보정값·⑤ 입력 이력을 파일에 저장 | DB | `core/store.py`, `core/jobs.py` |
 | 판정 임계값, 게이트 기준 | 리그 데이터로 결정 (⑤ 수명 끝 85%는 Ren 데이터로 정함) | `pipelines/residual.py`, `core/gate.py` |
-| OTA는 pull 방식 기준 구현까지 | pull / push 방식 결정 후 전달 | Gateway·엣지 담당과 협의 |
 
 ## 다음 할 일
 
@@ -318,7 +371,9 @@ curl -X POST localhost:8000/train/rul -H "Content-Type: application/json" -d '{"
 - [x] 실측으로 학습한 모델을 서버 저장소에 등록 (② v4, ③ v2, ⑥ v2, 부하 측정 판정 v1, 엣지 테스트 벡터 재현 확인)
 - [x] 부하 측정 판정을 OTA 패키지·게이트에 넣기
 - [x] Gateway 연결: 학습 데이터 `/api/v1/datasets/export`, 서버 AI 결과 `/api/v1/ai/results` (`core/gateway_client.py`, 실제 Gateway develop으로 확인)
-- [ ] 운영 서버를 `DATA_SOURCE=gateway`, `GATEWAY_URL=http://gateway:3000`으로 바꾸기 (서버 compose)
+- [x] 기본 데이터 소스를 `gateway`로 (코드·compose). 서버 AI 주기 실행, 보정값·배포 이력·오경보율을 Gateway로 (feat/spec-alignment)
+- [ ] 운영 서버 compose에 `GATEWAY_URL=http://gateway:3000`, `GATEWAY_TOKEN` 설정 확인 (`/health`의 `gateway_configured`)
+- [ ] 엣지 모델 시딩: `scripts/import_edge_models.py` (residual v5, classifier v3, load_esr v2)
 - [x] Gateway PR #8 반영: Bearer 토큰, 엣지 모델 등록·배포 버전 지정(`core/deploy.py`), export의 diagnostics로 부하 측정 판정 학습
 - [ ] 엣지 담당: `ai_prediction_v1`·`ota_deployment_v1`에 `model_name`, Gateway OTA(`/api/v1/ota/targets/{종류}`)로 받기
 - [ ] ② 누설용 점수 (휴지 중 셀 간 전압 기울기)

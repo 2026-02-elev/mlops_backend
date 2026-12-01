@@ -1,10 +1,16 @@
 """API Gateway와 주고받기 (api-gateway develop PR #5·#8, /api/v1). 표준 라이브러리만 쓴다.
 
-MLOps가 부르는 Gateway API
-    GET  /api/v1/datasets/export            재학습용 원본 (텔레메트리, 고장 이벤트, diagnostics). 한 번에 최대 10000행이라 나눠 받는다
-    POST /api/v1/ai/results                 서버 AI 결과 저장 (ai_result_v1: ④ 열화, ⑤ 잔여 수명, ⑥ 의심 구간)   [MLOps 토큰]
-    POST /api/v1/models                     엣지 모델 패키지 등록 (multipart: model, model_name, model_version, metadata) [MLOps 토큰]
-    PUT  /api/v1/ota/targets/{model_name}   모델 종류별 배포 버전 지정 (롤백도 같은 요청)                          [MLOps 토큰]
+MLOps가 부르는 Gateway API (모두 `Authorization: Bearer <MLOps 토큰>`을 붙인다)
+    GET  /api/v1/datasets/export            재학습·분석용 원본 (텔레메트리, 고장 이벤트, diagnostics). 한 번에 최대 10000행이라 나눠 받는다
+    POST /api/v1/ai/results                 서버 AI 결과 저장 (ai_result_v1: ④ 열화, ⑤ 잔여 수명, ⑥ 의심 구간)
+    POST /api/v1/models                     엣지 모델 패키지 등록 (multipart: model, model_name, model_version, metadata)
+    PUT  /api/v1/ota/targets/{model_name}   모델 종류별 배포 버전 지정 (롤백도 같은 요청)
+    PUT  /api/v1/packs/{pack_id}/calibration  팩 보정값 저장 (엣지가 같은 경로 GET으로 받아 간다)
+    GET  /api/v1/ota/deployments            엣지가 보고한 OTA 적용 이력 (ota_deployment_v1). GET /edge/versions가 읽는다
+    GET  /api/v1/devices/{id}/ai-predictions  엣지 AI 판정 이력 (ai_prediction_v1). 오경보율 모니터링이 읽는다
+
+실패 처리: 연결 실패·5xx는 짧게 다시 시도하고 GatewayError를 낸다. 401/403은 토큰 문제라는 설명을 붙인다.
+부르는 쪽(API 응답, 스케줄러)은 GatewayError를 잡아 502나 기록으로 바꾸고 서비스는 계속 돈다.
 
 나눠 받기: Gateway에 다음 페이지 표시가 없어서, 마지막 행의 시각을 다음 요청의 start로 다시 주고
 (run_id, sample_at)으로 중복을 거른다. Gateway가 sample_at, run_id 순으로 정렬하고 start를 포함(>=)하므로 빠지는 행이 없다.
@@ -43,6 +49,21 @@ GATEWAY_MODEL_NAMES = {"residual": "residual", "classifier": "fault_classifier",
 
 def enabled() -> bool:
     return bool(config.gateway_url())
+
+
+def _hint(status: int | None) -> str:
+    if status in (401, 403):
+        return " (GATEWAY_TOKEN이 Gateway의 MLOPS_API_TOKEN과 같은지 확인)"
+    if status == 503:
+        return " (Gateway의 DB 등 의존 서비스가 응답하지 않음)"
+    return ""
+
+
+def _fail(path: str, status: int, body: dict) -> "GatewayError":
+    err = body.get("error", body)
+    if isinstance(err, dict):
+        err = err.get("message") or err
+    return GatewayError(f"{path} {status}: {err}{_hint(status)}", status)
 
 
 def _headers(content_type: str | None) -> dict:
@@ -115,11 +136,14 @@ def default_range(start=None, end=None) -> tuple[str, str]:
 
 
 def export_dataset(start=None, end=None, device_id: str | None = None, run_id: str | None = None,
-                   page_limit: int | None = None) -> dict:
-    """{"samples": [{run_id, sample_at, record_status, payload}], "runs", "fault_events", "diagnostics", "pages"}.
-    기간을 끝까지 나눠 받아 합친다."""
+                   page_limit: int | None = None, max_samples: int | None = None) -> dict:
+    """{"samples": [{run_id, sample_at, record_status, payload}], "runs", "fault_events", "diagnostics", "pages",
+    "truncated"}. 기간을 끝까지 나눠 받아 합친다. 텔레메트리가 max_samples(기본 GATEWAY_MAX_SAMPLES)행을 넘으면
+    거기서 멈추고 truncated=true (메모리 보호, 앞쪽 = 오래된 행까지만)."""
     start, end = default_range(start, end)
     limit = page_limit or config.gateway_page_limit()
+    cap = config.gateway_max_samples() if max_samples is None else max_samples
+    truncated = False
     seen, samples, runs, events, ev_ids = set(), [], {}, [], set()
     diags, diag_ids = [], set()
     cur, pages = start, 0
@@ -127,7 +151,7 @@ def export_dataset(start=None, end=None, device_id: str | None = None, run_id: s
         status, body = _request("GET", "/datasets/export",
                                 {"start": cur, "end": end, "device_id": device_id, "run_id": run_id, "limit": limit})
         if status != 200:
-            raise GatewayError(f"/datasets/export {status}: {body.get('error', body)}", status)
+            raise _fail("/datasets/export", status, body)
         pages += 1
         data = body.get("data") or {}
         page = data.get("samples") or []
@@ -152,11 +176,14 @@ def export_dataset(start=None, end=None, device_id: str | None = None, run_id: s
                 diags.append(d)
         if len(page) < limit:
             break
+        if cap and len(samples) >= cap:
+            truncated = True
+            break
         if new == 0:
             raise GatewayError(f"같은 시각({cur})의 행이 한 페이지({limit}행)보다 많아 더 받을 수 없음")
         cur = page[-1]["sample_at"]
     return {"samples": samples, "runs": list(runs.values()), "fault_events": events, "diagnostics": diags,
-            "pages": pages}
+            "pages": pages, "truncated": truncated}
 
 
 def make_ai_result(kind: str, results: dict, device_id: str, model_version: str, run_id: str | None = None,
@@ -194,7 +221,8 @@ def post_ai_result(doc: dict) -> dict:
     """{"status", "created", "result_id"}. 이미 저장된 결과(200)는 created=false. 4xx는 GatewayError."""
     status, body = _request("POST", "/ai/results", body=doc)
     if status not in (200, 201):
-        raise GatewayError(f"/ai/results {status}: {body.get('error', body)} {body.get('details', '')}".strip(), status)
+        raise GatewayError(f"/ai/results {status}: {body.get('error', body)} {body.get('details', '')}".strip()
+                           + _hint(status), status)
     return {"status": status, "created": bool(body.get("created", status == 201)),
             "result_id": body.get("result_id", doc["result_id"])}
 
@@ -228,7 +256,7 @@ def register_model(name: str, version: str, package: bytes, metadata: dict) -> d
         return {"model_version": gv, "registered": True, "already": False}
     if status == 409:
         return {"model_version": gv, "registered": False, "already": True}
-    raise GatewayError(f"/models {status}: {resp.get('error', resp)}", status)
+    raise _fail("/models", status, resp)
 
 
 def set_target(name: str, version: str) -> dict:
@@ -236,7 +264,7 @@ def set_target(name: str, version: str) -> dict:
     gname, gv = GATEWAY_MODEL_NAMES[name], gateway_version(name, version)
     status, resp = _request("PUT", f"/ota/targets/{gname}", body={"model_version": gv})
     if status != 200:
-        raise GatewayError(f"/ota/targets/{gname} {status}: {resp.get('error', resp)}", status)
+        raise _fail(f"/ota/targets/{gname}", status, resp)
     return {"model_name": gname, "model_version": gv, "updated_at": resp.get("updated_at")}
 
 
@@ -264,3 +292,57 @@ def sync_promoted(name: str, version: str) -> dict:
     if reg["already"]:   # 롤백 등으로 이미 등록된 버전: Gateway에 있는 파일은 처음 올린 것이므로 그 체크섬을 남긴다
         sha = (m.get("gateway") or {}).get("package_sha256") or sha
     return {"synced": True, **reg, "target": target, "package_sha256": sha, "at": _iso(datetime.now(timezone.utc))}
+
+
+# ---- 팩 보정, 배포 이력, 엣지 AI 판정 ----
+
+def put_calibration(pack_id: str, calibration: dict) -> dict:
+    """PUT /packs/{pack_id}/calibration. 본문은 MLOps가 구한 보정 JSON 그대로. 예외를 내지 않고 결과를 돌려준다
+    (보정값은 MLOps에 먼저 저장했으므로 Gateway 저장 실패는 치명적이지 않다)."""
+    at = _iso(datetime.now(timezone.utc))
+    if not enabled():
+        return {"saved": False, "reason": "GATEWAY_URL이 비어 있어 보내지 않음", "at": at}
+    path = f"/packs/{urllib.parse.quote(pack_id, safe='')}/calibration"
+    try:
+        status, resp = _request("PUT", path, body=calibration)
+    except GatewayError as e:
+        return {"saved": False, "status": e.status, "reason": str(e), "at": at}
+    if status not in (200, 201):
+        return {"saved": False, "status": status, "reason": str(_fail(path, status, resp)), "at": at}
+    return {"saved": True, "status": status, "at": at}
+
+
+def _paged(path: str, params: dict, max_rows: int, page: int = 1000) -> list[dict]:
+    """{total, has_more, items} 형식의 목록 API를 offset으로 끝까지(최대 max_rows행) 받는다."""
+    items, offset = [], 0
+    while len(items) < max_rows:
+        status, body = _request("GET", path, {**params, "offset": offset, "limit": min(page, max_rows - len(items))})
+        if status != 200:
+            raise _fail(path, status, body)
+        got = body.get("items") or []
+        items += got
+        if not body.get("has_more") or not got:
+            break
+        offset += len(got)
+    return items
+
+
+def list_deployments(device_id: str | None = None, model_name: str | None = None, start=None, end=None,
+                     max_rows: int = 1000) -> list[dict]:
+    """GET /ota/deployments: 엣지가 보고한 적용 이력 (deployment_id, device_id, model_name, model_version,
+    previous_version, status, deployed_at, error_message, received_at)."""
+    params = {"device_id": device_id, "model_name": model_name,
+              "from": _iso(start) if start else None, "to": _iso(end) if end else None}
+    return _paged("/ota/deployments", params, max_rows)
+
+
+def device_predictions(device_id: str, start=None, end=None, max_rows: int = 5000) -> list[dict]:
+    """GET /devices/{id}/ai-predictions: 엣지 AI 판정 (ai_prediction_v1 행 + 원본 payload).
+    장비가 Gateway에 없으면(404) 빈 목록."""
+    params = {"from": _iso(start) if start else None, "to": _iso(end) if end else None, "include_payload": "true"}
+    try:
+        return _paged(f"/devices/{urllib.parse.quote(device_id, safe='')}/ai-predictions", params, max_rows)
+    except GatewayError as e:
+        if e.status == 404:
+            return []
+        raise

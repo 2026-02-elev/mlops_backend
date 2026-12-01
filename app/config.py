@@ -17,8 +17,9 @@ def data_dir() -> Path:
 
 
 def data_source() -> str:
-    """학습 데이터 출처. demo(작은 가짜 데이터) / files(TELEMETRY_DIR의 파일) / gateway(API Gateway export)."""
-    return os.environ.get("DATA_SOURCE", "demo")
+    """학습·분석 데이터 출처. gateway(기본, API Gateway export = 운영 실측) / demo(작은 가짜 데이터, 테스트·시연) /
+    files(TELEMETRY_DIR의 파일, 오프라인 개발)."""
+    return os.environ.get("DATA_SOURCE", "gateway")
 
 
 def telemetry_dir() -> Path:
@@ -52,6 +53,12 @@ def gateway_lookback_days() -> float:
     return float(os.environ.get("GATEWAY_LOOKBACK_DAYS", "30"))
 
 
+def gateway_max_samples() -> int:
+    """export 한 번에 메모리에 올릴 텔레메트리 행 수 상한 (컨테이너 메모리 400MB 보호). 넘으면 앞쪽(오래된) 행까지만 쓴다.
+    0이면 상한 없음."""
+    return int(os.environ.get("GATEWAY_MAX_SAMPLES", "30000"))
+
+
 def device_id() -> str:
     """서버 AI 결과를 Gateway에 저장할 때 쓸 기본 장비 ID (요청이나 데이터에 장비 ID가 없을 때)."""
     return os.environ.get("DEVICE_ID", "")
@@ -60,6 +67,31 @@ def device_id() -> str:
 def retrain_interval_min() -> float:
     """자동 재학습을 확인하는 주기(분). 0이면 자동 재학습을 끈다."""
     return float(os.environ.get("RETRAIN_INTERVAL_MIN", "0"))
+
+
+def retrain_window_hours() -> float:
+    """DATA_SOURCE=gateway에서 자동 재학습(스케줄러)이 읽을 최근 기간(시간). 큰 학습은 GPU PC에서 하고 가져온다."""
+    return float(os.environ.get("RETRAIN_WINDOW_HOURS", "24"))
+
+
+def predict_interval_min() -> float:
+    """서버 AI(④ 열화 → ⑤ 잔여 수명, ⑥ 의심 구간) 주기 실행 간격(분). 0이면 끈다."""
+    return float(os.environ.get("PREDICT_INTERVAL_MIN", "60"))
+
+
+def predict_window_hours() -> float:
+    """주기 실행 한 번에 분석할 최근 기간(시간). 주기보다 조금 길게 잡아 구간이 경계에서 잘리지 않게 한다."""
+    return float(os.environ.get("PREDICT_WINDOW_HOURS", "2"))
+
+
+def predict_start_delay_s() -> float:
+    """컨테이너 시작 뒤 첫 주기 실행까지 기다릴 시간(초)."""
+    return float(os.environ.get("PREDICT_START_DELAY_S", "120"))
+
+
+def monitor_window_hours() -> float:
+    """GET /monitoring/residual이 기간 없이 불렸을 때 읽을 최근 기간(시간). DATA_SOURCE=gateway일 때만 쓴다."""
+    return float(os.environ.get("MONITOR_WINDOW_HOURS", "3"))
 
 
 def feedback_retrain_threshold() -> int:

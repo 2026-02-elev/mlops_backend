@@ -82,7 +82,7 @@
           "모델 저장소"
         ],
         "summary": "Import Model",
-        "description": "다른 곳(GPU PC)에서 학습한 모델 패키지(zip)를 새 버전으로 들인다. 형식은 OTA 패키지와 같다.\n헤더 X-Package-SHA256이 있으면 전송 중 손상을 확인한다. 게이트를 다시 거치고,\npromote=true이면 통과했을 때 운영으로 올린다. 게이트에서 탈락해도 draft로는 등록된다.",
+        "description": "다른 곳(GPU PC)에서 학습한 모델 패키지(zip)를 새 버전으로 들인다. 형식은 OTA 패키지와 같다.\n헤더 X-Package-SHA256이 있으면 전송 중 손상을 확인한다. 게이트를 다시 거치고,\npromote=true이면 통과했을 때 운영으로 올린다. 게이트에서 탈락해도 draft로는 등록된다.\n엣지에 이미 깔린 모델을 같은 버전으로 들일 때는 keep_version=true (scripts/import_edge_models.py).",
         "operationId": "import_model_models__name__import_post",
         "parameters": [
           {
@@ -108,9 +108,23 @@
             "required": false,
             "schema": {
               "type": "boolean",
+              "description": "게이트를 통과하면 바로 운영으로 올림",
               "default": false,
               "title": "Promote"
-            }
+            },
+            "description": "게이트를 통과하면 바로 운영으로 올림"
+          },
+          {
+            "name": "keep_version",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "description": "새 번호 대신 패키지의 버전(v5 등)을 그대로 씀. 같은 버전·같은 내용이 이미 있으면 그대로 돌려줌",
+              "default": false,
+              "title": "Keep Version"
+            },
+            "description": "새 번호 대신 패키지의 버전(v5 등)을 그대로 씀. 같은 버전·같은 내용이 이미 있으면 그대로 돌려줌"
           }
         ],
         "responses": {
@@ -126,6 +140,9 @@
           },
           "400": {
             "description": "패키지가 깨졌거나 체크섬이 맞지 않음"
+          },
+          "409": {
+            "description": "keep_version=true인데 같은 버전이 이미 있고 내용이 다름"
           },
           "422": {
             "description": "Validation Error",
@@ -853,43 +870,106 @@
       }
     },
     "/edge/versions": {
-      "get": {
-        "tags": [
-          "엣지 버전"
-        ],
-        "summary": "List Versions",
-        "description": "팩·모델별로 지금 적용돼 있는 버전과 전체 보고 이력.",
-        "operationId": "list_versions_edge_versions_get",
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            }
-          }
-        }
-      },
       "post": {
         "tags": [
           "엣지 버전"
         ],
         "summary": "Report Version",
-        "description": "엣지 OTA 에이전트가 적용 결과(적용 / 실패 / 되돌림)를 보고한다.",
+        "description": "예전 OTA 에이전트의 적용 결과 보고. 로컬에만 저장한다. 엣지는 Gateway `POST /ota/deployments`로 보고한다.",
         "operationId": "report_version_edge_versions_post",
+        "deprecated": true,
         "requestBody": {
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/EdgeVersionReport"
               }
             }
-          },
-          "required": true
+          }
         },
         "responses": {
           "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "get": {
+        "tags": [
+          "엣지 버전"
+        ],
+        "summary": "List Versions",
+        "description": "장비·모델별 지금 버전과 배포 이력. GATEWAY_URL이 있으면 Gateway OTA 적용 이력(source=gateway), 아니면 로컬 기록.\nGateway에 못 닿으면 MLOps 로컬 기록(source=local)으로 답하고 gateway_error에 이유를 적는다.",
+        "operationId": "list_versions_edge_versions_get",
+        "parameters": [
+          {
+            "name": "device_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "이 장비의 이력만 (Gateway 이력일 때)",
+              "title": "Device Id"
+            },
+            "description": "이 장비의 이력만 (Gateway 이력일 때)"
+          },
+          {
+            "name": "model",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "MLOps 모델 이름 (residual / classifier / load_esr)",
+              "title": "Model"
+            },
+            "description": "MLOps 모델 이름 (residual / classifier / load_esr)"
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 5000,
+              "minimum": 1,
+              "description": "최대 이력 행 수",
+              "default": 1000,
+              "title": "Limit"
+            },
+            "description": "최대 이력 행 수"
+          }
+        ],
+        "responses": {
+          "200": {
             "description": "Successful Response",
             "content": {
               "application/json": {
@@ -916,7 +996,7 @@
           "운영"
         ],
         "summary": "Residual Health",
-        "description": "운영 중인 ② 모델의 최근 잔차 비율(드리프트)과 이상 판정률(오경보).",
+        "description": "운영 중인 ② 모델의 최근 잔차 비율(드리프트)·이상 판정률과, DATA_SOURCE=gateway면 엣지 실제 판정(ai_predictions)의 오경보율.",
         "operationId": "residual_health_monitoring_residual_get",
         "parameters": [
           {
@@ -925,9 +1005,67 @@
             "required": false,
             "schema": {
               "type": "string",
+              "description": "볼 팩",
               "default": "pack-01",
               "title": "Pack Id"
-            }
+            },
+            "description": "볼 팩"
+          },
+          {
+            "name": "device_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "볼 장비. 비우면 데이터에 있는 장비 전부",
+              "title": "Device Id"
+            },
+            "description": "볼 장비. 비우면 데이터에 있는 장비 전부"
+          },
+          {
+            "name": "start",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "기간 시작. 비우면 DATA_SOURCE=gateway에서 최근 MONITOR_WINDOW_HOURS",
+              "title": "Start"
+            },
+            "description": "기간 시작. 비우면 DATA_SOURCE=gateway에서 최근 MONITOR_WINDOW_HOURS"
+          },
+          {
+            "name": "end",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "기간 끝. 비우면 지금",
+              "title": "End"
+            },
+            "description": "기간 끝. 비우면 지금"
           }
         ],
         "responses": {
@@ -958,7 +1096,7 @@
           "운영"
         ],
         "summary": "Scheduler Status",
-        "description": "자동 재학습 설정과 마지막 실행 결과.",
+        "description": "자동 재학습 설정과 마지막 실행 결과. server_ai 칸은 서버 AI(④⑤⑥) 주기 실행 상태와 마지막 요약.",
         "operationId": "scheduler_status_scheduler_get",
         "responses": {
           "200": {
@@ -987,9 +1125,99 @@
             "required": false,
             "schema": {
               "type": "string",
+              "description": "재학습 여부를 볼 팩",
               "default": "pack-01",
               "title": "Pack Id"
+            },
+            "description": "재학습 여부를 볼 팩"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
             }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/scheduler/predict": {
+      "post": {
+        "tags": [
+          "운영"
+        ],
+        "summary": "Scheduler Predict",
+        "description": "서버 AI 주기 실행을 지금 한 번: 최근 기간의 ④ 열화 → ⑤ 잔여 수명, ⑥ 의심 구간을 계산해 Gateway ai_results에 저장한다.",
+        "operationId": "scheduler_predict_scheduler_predict_post",
+        "parameters": [
+          {
+            "name": "pack_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "분석할 팩. 비우면 데이터에 있는 팩 전부",
+              "title": "Pack Id"
+            },
+            "description": "분석할 팩. 비우면 데이터에 있는 팩 전부"
+          },
+          {
+            "name": "device_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "분석할 장비. 비우면 데이터에 있는 장비 전부",
+              "title": "Device Id"
+            },
+            "description": "분석할 장비. 비우면 데이터에 있는 장비 전부"
+          },
+          {
+            "name": "window_hours",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "number",
+                  "maximum": 24,
+                  "exclusiveMinimum": 0
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "분석할 최근 기간(시간). 비우면 PREDICT_WINDOW_HOURS",
+              "title": "Window Hours"
+            },
+            "description": "분석할 최근 기간(시간). 비우면 PREDICT_WINDOW_HOURS"
           }
         ],
         "responses": {
@@ -1020,7 +1248,7 @@
           "팩 보정"
         ],
         "summary": "Calibrate",
-        "description": "이 팩의 정상 운전 데이터로 셀 이득(보정값)을 구해 저장한다. 셀이 건강할 때(리그 설치 직후) 실행한다.",
+        "description": "이 팩의 정상 운전 데이터로 셀 이득(보정값)을 구해 저장하고 Gateway에도 올린다. 셀이 건강할 때(리그 설치 직후) 실행한다.",
         "operationId": "calibrate_packs__pack_id__calibrate_post",
         "parameters": [
           {
@@ -1031,6 +1259,62 @@
               "type": "string",
               "title": "Pack Id"
             }
+          },
+          {
+            "name": "start",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "보정에 쓸 기간 시작 (셀이 건강할 때). 비우면 데이터 소스 기본값",
+              "title": "Start"
+            },
+            "description": "보정에 쓸 기간 시작 (셀이 건강할 때). 비우면 데이터 소스 기본값"
+          },
+          {
+            "name": "end",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "기간 끝. 비우면 지금",
+              "title": "End"
+            },
+            "description": "기간 끝. 비우면 지금"
+          },
+          {
+            "name": "device_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "데이터를 받을 장비. 비우면 전부",
+              "title": "Device Id"
+            },
+            "description": "데이터를 받을 장비. 비우면 전부"
           }
         ],
         "responses": {
@@ -1042,8 +1326,14 @@
               }
             }
           },
+          "404": {
+            "description": "기간·장비에 해당하는 데이터가 없음"
+          },
           "422": {
             "description": "보정에 쓸 정상 충·방전 구간이 부족함"
+          },
+          "502": {
+            "description": "DATA_SOURCE=gateway인데 Gateway에서 데이터를 받지 못함"
           }
         }
       }
@@ -1054,7 +1344,7 @@
           "팩 보정"
         ],
         "summary": "Get Calibration",
-        "description": "이 팩의 최신 보정값. 엣지 OTA 에이전트가 받아 간다.",
+        "description": "이 팩의 최신 보정값 (MLOps 저장본). 엣지는 Gateway의 같은 경로에서 받는다. gateway 칸은 Gateway 저장 결과.",
         "operationId": "get_calibration_packs__pack_id__calibration_get",
         "parameters": [
           {

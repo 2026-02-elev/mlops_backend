@@ -10,7 +10,15 @@
   2. test_vectors.json을 자기 추론 코드로 돌려 기대 출력과 같은지 확인한다 (학습-서빙 불일치 확인)
   3. 둘 다 통과하면 적용하고, 하나라도 실패하면 이전 버전을 유지한다
 
-전달 방식(pull / push)은 [미정]이라 여기서는 패키지 생성까지만 맡는다.
+전달 경로 (Gateway OTA, pull 방식)
+  1. 운영 승격 때 MLOps가 이 패키지를 Gateway `POST /api/v1/models`(multipart, 파일 이름 {gateway 이름}-{버전}.bin)로
+     등록하고 `PUT /api/v1/ota/targets/{gateway 이름}`으로 배포 버전을 지정한다 (core/deploy.py, core/gateway_client.py).
+     gateway 이름: residual → residual, classifier → fault_classifier, load_esr → load_classifier. 버전은 "fault_classifier-v3" 형식
+  2. 엣지는 Gateway `GET /api/v1/ota/targets/{gateway 이름}`으로 배포 버전과 다운로드 주소·sha256_hex를 받아
+     패키지를 내려받고, 받은 바이트의 SHA-256이 sha256_hex와 같은지 본 뒤 위 1~3을 한다
+  3. 결과(success / failed / rolled_back)는 Gateway `POST /api/v1/ota/deployments`로 보고하고,
+     MLOps `GET /edge/versions`가 그 이력을 읽는다
+  MLOps의 `GET /models/{name}/{version}/package`(응답 헤더 X-Package-SHA256)는 같은 패키지를 직접 받는 예전·시험용 경로다.
 """
 import hashlib
 import io

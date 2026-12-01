@@ -69,6 +69,7 @@ sequenceDiagram
   participant J as 학습 작업
   participant R as 모델 저장소
   participant G as 배포 게이트
+  participant W as API Gateway
   participant E as 엣지 에이전트
   U->>A: POST /train/residual
   A-->>U: 202 + job_id (바로 응답)
@@ -76,10 +77,12 @@ sequenceDiagram
   J->>R: 새 버전 등록 (draft)
   J->>G: auto_promote면 판정 요청
   G->>R: 통과 시 운영 승격
-  E->>A: GET /models/residual/production
-  E->>A: GET 패키지
-  E->>E: 체크섬·테스트 벡터 검증
-  E->>A: POST /edge/versions (결과 보고)
+  A->>W: POST /api/v1/models + PUT /api/v1/ota/targets/residual
+  E->>W: GET /api/v1/ota/targets/residual
+  E->>W: GET 패키지 (sha256_hex 비교)
+  E->>E: 파일별 체크섬·테스트 벡터 검증
+  E->>W: POST /api/v1/ota/deployments (결과 보고)
+  A->>W: GET /api/v1/ota/deployments (GET /edge/versions)
 ```
 
 1. **학습 요청** — `routers/train.py`의 `start_training()`이 `jobs.create()`로 작업을 만들고 작업 ID를 바로 돌려준다. 학습은 오래 걸릴 수 있어서 뒤에서 돈다.
@@ -87,7 +90,7 @@ sequenceDiagram
 3. **학습** — 정상 train run으로 상태별·셀별 회귀 계수를 구하고, val run으로 EWMA 계수와 임계값을 고르고, test run으로 고장 탐지율·오경보를 잰다. 같은 데이터를 `edge_ref/residual.py`에 넣어 테스트 벡터를 만든다.
 4. **등록** — `core/registry.py`의 `register()`가 새 버전 폴더에 `model.json`, `test_vectors.json`, `manifest.json`을 쓴다. 단계는 draft.
 5. **게이트** — `auto_promote`가 켜져 있으면 `core/gate.py`의 `evaluate()`가 운영 버전과 비교하고, 통과하면 `registry.promote()`가 운영으로 올린다.
-6. **패키지** — 엣지가 요청하면 `core/packaging.py`의 `build()`가 zip을 만들고 체크섬을 응답 헤더 `X-Package-SHA256`에 담는다.
+6. **패키지** — 승격하면 `core/deploy.py`가 `core/packaging.py`의 `build()`로 zip을 만들어 Gateway에 등록하고 배포 버전으로 지정한다. 엣지는 Gateway에서 받아 검증한다 (MLOps의 `GET /models/{name}/{version}/package`는 체크섬을 응답 헤더 `X-Package-SHA256`에 담아 직접 주는 시험용 경로).
 7. **엣지 적용** — `edge_ref/ota_agent.py`의 `check_and_apply()`가 세 가지 검증(패키지 체크섬, 파일별 체크섬, 테스트 벡터)을 하고, 통과하면 새 파일을 `current`로, 예전 것을 `previous`로 옮긴다.
 8. **보고** — 결과는 `routers/edge.py`를 거쳐 `core/store.py`에 쌓인다.
 

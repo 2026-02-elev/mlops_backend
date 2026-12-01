@@ -192,7 +192,7 @@ python -m scripts.upload_models --model-dir models --server http://<서버 주�
 | `POST /predict/anomaly` | ⑥ 의심 구간 목록 |
 | `POST /predict/rul` | ⑤ |
 
-서버의 학습 데이터는 `DATA_SOURCE=files`, `TELEMETRY_DIR=<합성 데이터 경로>`로 정한다. 기본 `demo`는 테스트용 작은 가짜 데이터다.
+서버의 학습 데이터는 `DATA_SOURCE=files`, `TELEMETRY_DIR=<합성 데이터 경로>`로 정한다. 기본은 `gateway`(Gateway export)이고, `demo`는 테스트용 작은 가짜 데이터다.
 
 ## 한계
 

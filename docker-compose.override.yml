@@ -1,5 +1,6 @@
 # 개발용 설정. `docker compose up`을 하면 docker-compose.yml 위에 자동으로 합쳐진다.
 # 운영처럼 띄우려면 이 파일을 빼고 실행한다:  docker compose -f docker-compose.yml up
+# Gateway 없이 가짜 데이터로 돌려 보려면:  DATA_SOURCE=demo PREDICT_INTERVAL_MIN=0 docker compose up
 services:
   mlops:
     build:

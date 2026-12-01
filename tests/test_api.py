@@ -15,7 +15,9 @@ def client(tmp_path, monkeypatch):
     monkeypatch.setenv("DATA_DIR", str(tmp_path / "data"))
     monkeypatch.setenv("DATA_SOURCE", "demo")
     monkeypatch.setenv("RETRAIN_INTERVAL_MIN", "0")
+    monkeypatch.setenv("PREDICT_INTERVAL_MIN", "0")             # 서버 AI 주기 실행은 끈다 (test_gateway에서 따로 확인)
     monkeypatch.setenv("FEEDBACK_RETRAIN_THRESHOLD", "3")
+    monkeypatch.delenv("GATEWAY_URL", raising=False)
     from app.main import app
     with TestClient(app) as c:   # with를 써야 시작·종료 처리(lifespan)가 실행된다
         yield c

@@ -453,3 +453,19 @@ def test_scheduler_trains_when_needed_and_idles_otherwise(client):
         client.post("/feedback", json=fb)
     third = client.post("/scheduler/tick").json()
     assert third["decision"]["retrain"] is True and "라벨 정정" in third["decision"]["reasons"][0]
+
+
+def test_monitoring_is_cached_for_gateway_default_window(client, monkeypatch):
+    """DATA_SOURCE=gateway + 기간 비움이면 무거운 계산을 MONITOR_CACHE_S 동안 재사용한다."""
+    from app import config
+    from app.core import monitoring
+    from app.routers import ops
+    calls = []
+    monkeypatch.setattr(config, "data_source", lambda: "gateway")
+    monkeypatch.setattr(monitoring, "residual_health", lambda *a, **k: calls.append(a) or {"status": "ok", "drift": False})
+    monkeypatch.setattr(ops, "_cache", {})
+    first = client.get("/monitoring/residual").json()
+    second = client.get("/monitoring/residual").json()
+    assert len(calls) == 1 and first["status"] == "ok" and "cached_age_s" in second
+    client.get("/monitoring/residual", params={"start": "2026-12-01T00:00:00Z"})
+    assert len(calls) == 2                                   # 기간을 주면 캐시하지 않는다

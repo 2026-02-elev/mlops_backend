@@ -16,6 +16,7 @@ async def lifespan(_app: FastAPI):
     jobs.mark_interrupted()   # 지난번에 끝나지 못한 학습 작업 정리
     scheduler.start()         # RETRAIN_INTERVAL_MIN > 0일 때만 자동 재학습 시작
     server_ai.start()         # PREDICT_INTERVAL_MIN > 0일 때만 서버 AI(④⑤⑥) 주기 실행 시작
+    ops.warm_cache()          # 모니터링 결과를 뒤에서 미리 계산 (gateway 모드)
     yield
     scheduler.stop()
     server_ai.stop()

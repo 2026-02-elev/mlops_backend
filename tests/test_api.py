@@ -1,3 +1,4 @@
+import time
 """엔드포인트 동작 확인.  실행: docker compose exec mlops python -m pytest -q -p no:cacheprovider tests"""
 import hashlib
 import io
@@ -464,8 +465,15 @@ def test_monitoring_is_cached_for_gateway_default_window(client, monkeypatch):
     monkeypatch.setattr(config, "data_source", lambda: "gateway")
     monkeypatch.setattr(monitoring, "residual_health", lambda *a, **k: calls.append(a) or {"status": "ok", "drift": False})
     monkeypatch.setattr(ops, "_cache", {})
-    first = client.get("/monitoring/residual").json()
+    monkeypatch.setenv("MONITOR_CACHE_S", "600")
+    first = client.get("/monitoring/residual").json()          # 결과가 없으면 뒤에서 계산하고 바로 computing
+    assert first["status"] == "computing"
+    for _ in range(50):
+        if ops._cache:
+            break
+        time.sleep(0.02)
     second = client.get("/monitoring/residual").json()
-    assert len(calls) == 1 and first["status"] == "ok" and "cached_age_s" in second
+    third = client.get("/monitoring/residual").json()
+    assert len(calls) == 1 and second["status"] == "ok" and "cached_age_s" in third
     client.get("/monitoring/residual", params={"start": "2026-12-01T00:00:00Z"})
     assert len(calls) == 2                                   # 기간을 주면 캐시하지 않는다

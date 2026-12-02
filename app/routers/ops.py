@@ -53,18 +53,26 @@ def _refresh_bg(key) -> None:
 
 
 def _cached_health(pack_id: str, device_id: str | None) -> dict:
+    """계산은 키마다 동시에 하나만 (요청이 몰려도 서버에서 한 번). 결과가 아직 없으면 바로 status=computing."""
     key = (pack_id, device_id)
     with _cache_lock:
         hit = _cache.get(key)
         stale = hit is None or time.monotonic() - hit[0] > _cache_ttl()
-        start_bg = hit is not None and stale and key not in _refreshing
+        start_bg = stale and key not in _refreshing
         if start_bg:
             _refreshing.add(key)
-    if hit is None:
-        return _compute(key)
     if start_bg:
         threading.Thread(target=_refresh_bg, args=(key,), daemon=True).start()
+    if hit is None:
+        return {"pack_id": pack_id, "status": "computing", "drift": False,
+                "detail": "최근 데이터를 계산하는 중입니다. 잠시 뒤 다시 보세요."}
     return {**hit[1], "cached_age_s": round(time.monotonic() - hit[0], 1)}
+
+
+def warm_cache(pack_id: str = "pack-01") -> None:
+    """서비스 시작 때 한 번 뒤에서 계산해 둔다 (DATA_SOURCE=gateway일 때만)."""
+    if config.data_source() == "gateway" and _cache_ttl() > 0:
+        _cached_health(pack_id, None)
 
 
 @router.get("/scheduler")
